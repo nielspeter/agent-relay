@@ -45,3 +45,11 @@ jobs:
           name: agent-relay-${{ matrix.target }}
           path: dist/*.tar.gz*
           if-no-files-found: error
+
+  packages:
+    needs: native
+    if: github.workflow == 'Native builds'
+    uses: ./.github/workflows/packages.yml
+    with:
+      mac_artifact: agent-relay-aarch64-apple-darwin
+      output_name: package-preview

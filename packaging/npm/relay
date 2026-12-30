@@ -1,0 +1,19 @@
+#!/bin/sh
+# npm links this launcher into a global bin directory or node_modules/.bin.
+set -eu
+launcher=$0
+while [ -L "$launcher" ]; do
+  link=$(readlink "$launcher")
+  case "$link" in
+    /*) launcher=$link ;;
+    *) launcher=$(dirname "$launcher")/$link ;;
+  esac
+done
+platform=$(uname -s)-$(uname -m)
+case "$platform" in
+  Darwin-arm64) target=aarch64-apple-darwin ;;
+  Linux-aarch64|Linux-arm64) target=aarch64-unknown-linux-gnu ;;
+  Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
+  *) echo "Agent Relay does not support $platform" >&2; exit 1 ;;
+esac
+exec "$(dirname "$launcher")/$target/relay" "$@"

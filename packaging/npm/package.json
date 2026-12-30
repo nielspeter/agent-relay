@@ -1,0 +1,9 @@
+{
+  "name": "@nielspeter/agent-relay",
+  "description": "Peer-to-peer messaging for coding agents across machines",
+  "repository": "github:nielspeter/agent-relay",
+  "bin": {"relay": "relay"},
+  "os": ["darwin", "linux"],
+  "cpu": ["arm64", "x64"],
+  "private": true
+}

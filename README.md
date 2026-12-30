@@ -198,4 +198,4 @@ MCP offers `relay_register`, `relay_agents`, `relay_whoami`, `relay_status`, `re
 
 ## Development
 
-See the [build and test guide](docs/testing.md), [delivery protocol](docs/protocol.md) and [native build workflow](https://github.com/nielspeter/agent-relay/actions/workflows/native.yml).
+See the [distribution and signing guide](https://github.com/nielspeter/agent-relay/blob/main/docs/distribution.md), [build and test guide](docs/testing.md), [delivery protocol](docs/protocol.md) and [native build workflow](https://github.com/nielspeter/agent-relay/actions/workflows/native.yml).

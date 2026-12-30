@@ -1,0 +1,45 @@
+name: Stage package managers
+on:
+  workflow_call:
+    inputs:
+      mac_artifact:
+        type: string
+        required: true
+      output_name:
+        type: string
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: agent-relay-*-unknown-linux-gnu
+          merge-multiple: true
+          path: archives
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ inputs.mac_artifact }}
+          path: archives
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Stage formula and npm package
+        run: |
+          python3 scripts/packages.py archives
+          ruby -c dist/packages/agent-relay.rb
+          npm install --global --prefix "$RUNNER_TEMP/relay-test" --offline --no-audit --ignore-scripts dist/packages/*.tgz
+          "$RUNNER_TEMP/relay-test/bin/relay" --version
+          python3 tests/mcp_prompts.py "$RUNNER_TEMP/relay-test/bin/relay"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ inputs.output_name }}
+          path: dist/packages/
+          if-no-files-found: error

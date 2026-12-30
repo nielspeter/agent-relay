@@ -13,6 +13,10 @@
 .env.*
 *.pem
 *.p12
+*.p8
+*.pfx
+*.keychain-db
+*.cer
 *.key
 *.log
 __pycache__/
