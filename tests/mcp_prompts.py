@@ -17,8 +17,13 @@ cases = {
     "ask": {"address": "backend", "body": "Ready?"},
     "reply": {"id": mid, "body": body},
     "inbox": {},
+    "history": {"with":"backend@worker", "since":"2h"},
+    "search": {"query":"Hello world", "with":"backend"},
+    "read": {"id":mid},
 }
 invalid = [
+    ("history", {"since":"forever"}), ("history", {"with":"a@b@c"}),
+    ("search", {"query":""}), ("read",{"id":"bad"}), ("register",{"name":"a","resume":True}),
     ("unknown", {}), ("register", {}), ("register", {"name": "a@b"}),
     ("whoami", {"threadId": "spoof"}), ("send", dict(cases["send"], **{"from": "a"})),
     ("send", dict(cases["send"], body="hi", extra="there")),
@@ -69,4 +74,4 @@ for (name, args), response in zip(expected, replies[3:]):
     instructions, encoded = msg["content"]["text"].rsplit("\n", 1)
     assert "relay_"+name in instructions and json.loads(encoded) == args
 assert all(r["error"]["code"] == -32602 for r in replies[-len(invalid):])
-print("Eight MCP prompts, literal message bodies, receipts and invalid arguments passed")
+print("Eleven MCP prompts, literal message bodies, receipts and invalid arguments passed")

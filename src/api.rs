@@ -1,4 +1,4 @@
-use crate::{core::*, herdr, link, session::Session};
+use crate::{core::*, herdr, history::Filters, link, session::Session};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,8 @@ pub enum Action {
     },
     /// Detect and publish this Herdr, Claude Code, Codex or terminal session.
     #[command(after_help = "Examples
-  relay register reviewer          Run inside the target session
+  relay register reviewer          Start a fresh identity, even for a reused name
+  relay register reviewer --resume Recover saved history as the local owner
   relay register                   Use the Herdr workspace name
   relay register reviewer --pane w1:p2
   relay whoami                     Check the active identity
@@ -61,7 +62,17 @@ Automatic detection
   Herdr pane first, then a Claude inbox or Codex thread, then a terminal mailbox.
   Registration publishes the name to paired hosts. Use relay unregister NAME
   to remove it. A Codex thread stays registered after closing its terminal.")]
+    // Older daemons must reject resume requests rather than ignore their flags.
+    #[serde(rename = "register_v2", alias = "register")]
     Register {
+        /// Resume the only saved identity with this name. Local operator only.
+        #[arg(long, requires = "name")]
+        #[serde(default)]
+        resume: bool,
+        /// Resume an inactive identity by UUID, optionally under a new name.
+        #[arg(long, requires = "name", conflicts_with = "resume")]
+        #[serde(default)]
+        resume_id: Option<String>,
         /// Public agent name. Required outside Herdr.
         name: Option<String>,
         /// Create a persistent mailbox and print its private token.
@@ -71,6 +82,24 @@ Automatic detection
         #[arg(long, conflicts_with = "manual")]
         pane: Option<String>,
     },
+    /// List this host's durable identities for local recovery.
+    Identities,
+    /// Preview your retained incoming and outgoing messages, newest first.
+    History {
+        #[command(flatten)]
+        filters: Filters,
+        /// Filter by case-insensitive literal text anywhere in the body.
+        #[arg(long)]
+        grep: Option<String>,
+    },
+    /// Search your retained message bodies for literal text.
+    Search {
+        query: String,
+        #[command(flatten)]
+        filters: Filters,
+    },
+    /// Read one retained message without changing its receipt.
+    Read { id: String },
     /// Unpublish an agent and reject outstanding queued work.
     Unregister { name: String },
     /// Identify this caller.
@@ -121,6 +150,9 @@ impl Caller {
                     ..
                 } | Action::Whoami
                     | Action::Inbox { .. }
+                    | Action::History { .. }
+                    | Action::Search { .. }
+                    | Action::Read { .. }
                     | Action::Send { .. }
                     | Action::Ask { .. }
                     | Action::Reply { .. }
@@ -309,7 +341,32 @@ pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> 
                 "route saved; check relay peers for connection status"
             ))
         }
-        Register { name, manual, pane } => {
+        Identities => Ok(s.borrow().disk.identities.list()),
+        History { filters, grep } => {
+            let a = caller(s, &who).await?;
+            s.borrow().disk.history(&a, filters, grep)
+        }
+        Search { query, filters } => {
+            let a = caller(s, &who).await?;
+            s.borrow().disk.history(&a, filters, Some(query))
+        }
+        Read { id } => {
+            let a = caller(s, &who).await?;
+            s.borrow().disk.read_history(&a, &id)
+        }
+        Register {
+            name,
+            manual,
+            pane,
+            resume,
+            resume_id,
+        } => {
+            let recovering = resume || resume_id.is_some();
+            ensure!(!recovering || name.is_some(), "resume requires a name");
+            ensure!(
+                !(resume && resume_id.is_some()),
+                "choose one recovery option"
+            );
             let reg = if manual {
                 Registration {
                     agent: Agent {
@@ -347,9 +404,17 @@ pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> 
                             }),
                     "session already registered"
                 );
+                d.identities
+                    .bind(&reg.agent, resume, resume_id.as_deref())?;
                 d.regs.insert(reg.agent.name.clone(), reg.clone());
                 Ok(())
             })?;
+            if recovering {
+                eprintln!(
+                    "resumed local history for {}@{host} via {}",
+                    reg.agent.name, reg.agent.adapter
+                );
+            }
             if manual {
                 Ok(json!(reg.binding))
             } else {
@@ -401,13 +466,7 @@ pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> 
                 .map(|i| {
                     let r = &c.disk.mail[i];
                     let m = &r.message;
-                    let receipt = if c.disk.answer(m).is_some() {
-                        json!("answered")
-                    } else if r.fetched {
-                        json!("received")
-                    } else {
-                        json!(r.status)
-                    };
+                    let receipt = c.disk.receipt(r);
                     json!({"id":m.id,"from":m.from,"to":m.to,"body":m.body,"reply_to":m.reply_to,
                        "asked":m.asked,"created":m.created,"status":r.status,"receipt":receipt})
                 })

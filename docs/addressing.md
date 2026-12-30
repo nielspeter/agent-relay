@@ -74,6 +74,6 @@ Version 0.1.3 resolves short names in the **sending daemon**. An older peer can 
 
 For example, the Linux agent previously registered as `codex@worker` stays reachable as `codex@worker`, or simply `codex` when unique. Its workspace label `backend` is only the default for a fresh registration. Renaming a Herdr workspace also leaves the published name intact.
 
-To intentionally change a published name, finish active conversations first. Unregistering rejects pending work for that session. A new registration gets a new identity and does not inherit the earlier inbox. If you want to keep the current address, leave the existing registration in place.
+To intentionally change a published name, finish active conversations first. Unregistering rejects pending work for that session. A new registration gets a new identity and does not inherit the earlier inbox. To preserve history across a rename, use [explicit recovery by UUID](history.md). If you want to keep the current address, leave the existing registration in place.
 
 See [installation and pairing](../README.md) and [delivery guarantees](protocol.md).

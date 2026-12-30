@@ -1,6 +1,6 @@
 # Register the session you are using
 
-Use relay 0.1.8 or newer for both the local CLI and the local daemon. Start the daemon once per host using [the service guide](services.md). You can leave both services running while you open and close agent sessions.
+Use relay 0.2.0 or newer for both the local CLI and the local daemon. Start the daemon once per host using [the service guide](services.md). You can leave both services running while you open and close agent sessions.
 
 Run `relay -h` for a quick start and `relay register -h` for examples. Neither command needs a running daemon.
 
@@ -29,7 +29,7 @@ A plain shell inside Herdr may lack a foreground agent. Check `relay local` befo
 
 ## MCP setup
 
-Use relay 0.1.10 or later for the CLI, MCP server and daemon. Configure the clients you use once per machine. Existing entries that run the same binary with `mcp` can stay in place. Start a fresh client after upgrading and check for eight tools including `relay_register`.
+Use relay 0.2.0 or later for the CLI, MCP server and daemon. Configure the clients you use once per machine. Existing entries that run the same binary with `mcp` can stay in place. Start a fresh client after upgrading and check for eleven tools including `relay_register` and `relay_history`.
 
 ```sh
 codex mcp add relay -- "$HOME/.local/bin/relay" mcp
@@ -58,6 +58,10 @@ For the short forms, install the [optional skill](#optional-agent-skill) on each
 | Wait for a reply | `$relay ask reviewer Which revision?` | `/relay ask reviewer Which revision?` |
 | Reply by ID | `$relay reply ID Revision 42` | `/relay reply ID Revision 42` |
 | Read messages | `$relay inbox` | `/relay inbox` |
+| List recent history | `$relay history` | `/relay history` |
+| Search retained messages | `$relay search release` | `/relay search release` |
+| Read without sending a receipt | `$relay read ID` | `/relay read ID` |
+| Summarize previews | `$relay catchup with reviewer@mac since 1d` | `/relay catchup with reviewer@mac since 1d` |
 
 Replace `ID` with the full incoming message ID. Use `inbox sent` to see receipts or `inbox ID` to read one message and record receipt. Only registration publishes a session. Anyone with local API access can list agents or check status.
 
@@ -74,6 +78,9 @@ When the server is named `relay`, Claude Code 2.1.358 accepts these [MCP prompt 
 /mcp__relay__ask reviewer "Which revision?"
 /mcp__relay__reply ID "Revision 42"
 /mcp__relay__inbox sent
+/mcp__relay__history reviewer@mac 7d
+/mcp__relay__search "release checklist" reviewer@mac 2h
+/mcp__relay__read ID
 ```
 
 Double-quote multiword bodies in MCP commands. Claude passes one word per argument. Relay reserves the optional `extra` argument to detect overflow and reject truncated requests. Leave it empty. The inbox filter is optional.
@@ -94,7 +101,7 @@ The agent runs `relay register reviewer` from its shell tool. Relay detects `COD
 
 Run `relay doctor reviewer` for a fresh local check. A remote address uses the connected peer's advertised state. The Codex capability fields at the top always describe the daemon on the machine where you run the command.
 
-Codex threads persist independently of terminal windows. A loaded idle thread can wake up when the notification arrives. Busy or unloaded threads may see it later. Relay never requests `--resume`. Retire the address with `relay unregister reviewer` when you finish with the thread.
+Codex threads persist independently of terminal windows. A loaded idle thread can wake up when the notification arrives. Busy or unloaded threads may see it later. Relay never requests `codex queue --resume`. Retire the address with `relay unregister reviewer` when you finish with the thread.
 
 If an existing manual mailbox owns the name, choose a fresh name for testing. A new registration cannot inherit the old mailbox's messages. A published name alone does not grant access to that mailbox.
 
@@ -132,7 +139,7 @@ The recipient can run `relay reply MESSAGE_ID 'All tests passed'`. A reply retur
 
 ## Session lifetime
 
-A terminal registration follows its Unix session leader. A Claude registration follows its local socket. Relay checks these bindings approximately every two seconds. A removed or replaced endpoint loses its registration and queued work is rejected. An ordinary daemon restart can recover the registration if the original endpoint survives. After opening a new session, register again. Use `relay unregister my-name` to retire a registration deliberately.
+A terminal registration follows its Unix session leader. A Claude registration follows its local socket. Relay checks these bindings approximately every two seconds. A removed or replaced endpoint loses its registration and queued work is rejected. An ordinary daemon restart can recover the registration if the original endpoint survives. For a new session, choose between a fresh registration and [recovering the previous history](history.md) before publishing. MCP registration always starts fresh. Use `relay unregister my-name` to retire a registration deliberately.
 
 **Upgrading from 0.1.4** — Replace and restart the receiving daemon. The earlier adapter wrote plain text that Claude Code could reject as invalid JSON. No new pairing is needed. Old submitted messages stay in `relay inbox` and are not replayed. For a delivery test, use a fresh message addressed to an authorized test session.
 

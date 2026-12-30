@@ -14,6 +14,7 @@ The packaging script writes a tarball and a SHA-256 file to `dist/`. Extract one
 
 ```sh
 python3 tests/smoke.py ./relay
+python3 tests/history.py ./relay
 python3 tests/standalone.py ./relay
 python3 tests/codex.py ./relay
 python3 tests/mcp_identity.py ./relay
@@ -21,7 +22,7 @@ python3 tests/mcp_prompts.py ./relay
 python3 tests/install.py .
 ```
 
-These tests use disposable state. The smoke test uses a local SSH stand-in. For a live deployment follow the [two-host acceptance test](protocol.md#two-host-acceptance-test).
+These tests use disposable state. The history test checks recovery, isolation, migration and receipts. To test an upgrade from an actual older binary, run `python3 tests/history.py ./relay /path/to/0.1.x/relay`. The smoke test uses a local SSH stand-in. For a live deployment follow the [two-host acceptance test](protocol.md#two-host-acceptance-test).
 
 ## Optional client checks
 

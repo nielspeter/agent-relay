@@ -2,6 +2,10 @@
 
 Protocol version 1 supports [two-way messaging over a single SSH connection](../README.md#connect-a-mac-to-linux-over-ssh). The two hosts use a single full-duplex stream. The machine that opens it has no special messaging privileges.
 
+## Local history
+
+Version 0.2.0 adds a local UUID per agent identity. It groups the session IDs that the local operator has explicitly connected through [recovery](history.md). A fresh registration creates a new UUID. No UUID or history query travels on the peer link. Session IDs still bind delivery, inbox access, replies and fetch acknowledgments. A previous session's messages can be read through history without acknowledging or reactivating them. The local API accepts legacy registrations as fresh registrations and uses `register_v2` for new requests so an older daemon cannot silently ignore recovery flags.
+
 ## Connecting and exchanging directories
 
 1. Authenticate the link and check the operator's peer permissions at both ends. Use established secure transport libraries and verify the paired identity. A discovered hostname alone cannot authorize a connection.

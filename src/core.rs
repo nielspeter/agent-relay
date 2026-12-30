@@ -13,7 +13,7 @@ use std::{
 pub type Shared = Rc<RefCell<Core>>;
 pub type Directory = BTreeMap<String, Agent>;
 pub const TTL: u64 = 86400;
-const RETENTION: u64 = 7 * TTL;
+pub const RETENTION: u64 = 7 * TTL;
 const CAP: usize = 1024;
 const MAX_PENDING: usize = 64;
 
@@ -140,6 +140,8 @@ pub struct Disk {
     pub trust: BTreeMap<String, Trust>,
     pub regs: BTreeMap<String, Registration>,
     pub mail: Vec<Mail>,
+    #[serde(default)]
+    pub identities: crate::history::Identities,
 }
 
 impl Disk {
@@ -159,6 +161,21 @@ impl Disk {
         let t = now();
         self.mail
             .retain(|m| t.saturating_sub(m.message.created) < RETENTION);
+        let mut keep = self
+            .regs
+            .values()
+            .map(|r| r.agent.session.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        for row in &self.mail {
+            let m = &row.message;
+            if m.sender() == self.host {
+                keep.insert(&m.src);
+            }
+            if m.recipient() == self.host {
+                keep.insert(&m.dst);
+            }
+        }
+        self.identities.prune(&keep, t);
         for m in &mut self.mail {
             if m.status.waiting() && t.saturating_sub(m.message.created) >= TTL {
                 m.status = Status::Expired
@@ -167,6 +184,7 @@ impl Disk {
     }
     pub fn unpublish(&mut self, name: &str) {
         if let Some(r) = self.regs.remove(name) {
+            self.identities.retire(&r.agent.session);
             for m in &mut self.mail {
                 if m.status.waiting()
                     && ((m.message.recipient() == self.host && m.message.dst == r.agent.session)
@@ -252,10 +270,12 @@ impl Core {
                 trust: BTreeMap::new(),
                 regs: BTreeMap::new(),
                 mail: vec![],
+                identities: Default::default(),
             },
         };
         ensure!(valid(&disk.host), "invalid host name");
         for r in disk.regs.values_mut() {
+            disk.identities.migrate(&r.agent)?;
             if r.agent.adapter != "manual" {
                 r.agent.state = "unavailable".into()
             }
