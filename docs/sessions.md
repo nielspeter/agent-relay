@@ -1,0 +1,156 @@
+# Register the session you are using
+
+Use relay 0.1.8 or newer for both the local CLI and the local daemon. Start the daemon once per host using [the service guide](services.md). You can leave both services running while you open and close agent sessions.
+
+Run `relay -h` for a quick start and `relay register -h` for examples. Neither command needs a running daemon.
+
+## One command
+
+In standalone Codex or Claude Code, ask the agent to run `relay register my-name` in its own shell tool. In a regular terminal, run the same command yourself to create an inbox for that terminal. Use a distinct name for each session.
+
+```sh
+relay register my-name
+relay whoami
+relay status my-name
+relay agents
+```
+
+Check the returned address and the `adapter` field before sending. A successful registration publishes the address to all paired hosts.
+
+| Where the command runs | Adapter | What happens when a message arrives |
+| --- | --- | --- |
+| Inside a recognized Herdr agent pane | `herdr` | Relay waits for the same agent to be ready and submits a prompt. |
+| Outside Herdr with a Claude Code messaging socket | `claude` | Relay writes one labeled line to the session inbox. Claude Code applies its inbound controls. |
+| Outside Herdr with a Codex thread ID | `codex` | Relay uses local App Server tool output or a queue notice. The agent reads the message with `relay inbox --id MESSAGE_ID`. |
+| Ordinary terminal outside Herdr | `terminal` | Read messages with `relay inbox`. Nothing is typed into the terminal. |
+| Explicit `--manual` mailbox | `manual` | A private token identifies the caller. Useful in headless scripts. |
+
+A plain shell inside Herdr may lack a foreground agent. Check `relay local` before using `--pane` to select an agent. If Herdr identifies the wrong pane, stop and check its ID. Relay does not silently fall back to another adapter when it cannot verify a specified pane or socket. A nonempty `RELAY_SESSION` selects a manual mailbox for messaging. Unset it before automatic registration.
+
+## MCP setup
+
+Use relay 0.1.10 or later for the CLI, MCP server and daemon. Configure the clients you use once per machine. Existing entries that run the same binary with `mcp` can stay in place. Start a fresh client after upgrading and check for eight tools including `relay_register`.
+
+```sh
+codex mcp add relay -- "$HOME/.local/bin/relay" mcp
+claude mcp add --scope user --transport stdio relay -- "$HOME/.local/bin/relay" mcp
+```
+
+Ask the agent to “Use relay_register to register this session as backend, then check relay_whoami.” The first call publishes the address to all paired hosts. The second should return `backend@worker` if the host is `worker`. A global MCP entry makes the tools available across projects. Each session chooses its own name.
+
+When you ask backend to send “ready” to reviewer, the tool arguments are `{"address":"reviewer","body":"ready"}`. Codex includes the thread ID in MCP request metadata. Claude Code makes its inbox socket available to its MCP process. Relay looks up the registration and puts `backend@worker` in the outgoing message. The receiving agent can reply by message ID. The body cannot set the source address.
+
+Do not put a fixed pane, thread, socket or mailbox token in a global configuration. MCP ignores inherited Herdr pane IDs. A native MCP registration uses the Codex or Claude adapter even inside Herdr. The equivalent CLI commands in the agent's own shell are `relay --native whoami`, `relay --native inbox` and `relay --native send reviewer ready`. A previous CLI registration for a Herdr pane remains separate. Continue using that pane's ordinary CLI or choose a fresh name for the native session. No automatic transfer of registrations or message history takes place.
+
+If discovery works but identity fails, check `relay_whoami` from the client. A missing native identity requires a supported client context. An unregistered identity needs explicit publication. Existing manual callers with only their private `RELAY_SESSION` can still use the messaging tools. Registration, pairing and removal of other sessions are unavailable through MCP.
+
+## Relay shortcuts
+
+For the short forms, install the [optional skill](#optional-agent-skill) on each host and start a fresh client. Type these in the agent's chat input. In a shell use ordinary `relay` commands.
+
+| Action | Codex | Claude Code |
+| --- | --- | --- |
+| List published agents | `$relay agents` | `/relay agents` |
+| Publish this session | `$relay register backend` | `/relay register backend` |
+| Check the sender | `$relay whoami` | `/relay whoami` |
+| Check an agent | `$relay status reviewer@mac` | `/relay status reviewer@mac` |
+| Send once | `$relay send reviewer Build passed` | `/relay send reviewer Build passed` |
+| Wait for a reply | `$relay ask reviewer Which revision?` | `/relay ask reviewer Which revision?` |
+| Reply by ID | `$relay reply ID Revision 42` | `/relay reply ID Revision 42` |
+| Read messages | `$relay inbox` | `/relay inbox` |
+
+Replace `ID` with the full incoming message ID. Use `inbox sent` to see receipts or `inbox ID` to read one message and record receipt. Only registration publishes a session. Anyone with local API access can list agents or check status.
+
+### Claude Code with MCP alone
+
+When the server is named `relay`, Claude Code 2.1.358 accepts these [MCP prompt commands](https://code.claude.com/docs/en/mcp#use-mcp-prompts-as-commands). Use the exact spelling shown. The shorter `/relay:agents` form was unavailable in the tested client.
+
+```text
+/mcp__relay__agents
+/mcp__relay__register backend
+/mcp__relay__whoami
+/mcp__relay__status reviewer@mac
+/mcp__relay__send reviewer "Build passed"
+/mcp__relay__ask reviewer "Which revision?"
+/mcp__relay__reply ID "Revision 42"
+/mcp__relay__inbox sent
+```
+
+Double-quote multiword bodies in MCP commands. Claude passes one word per argument. Relay reserves the optional `extra` argument to detect overflow and reject truncated requests. Leave it empty. The inbox filter is optional.
+
+A prompt asks the agent to call a tool. Fetching the template does not register anyone, access an inbox or send a message. The client still applies its tool permissions and Relay determines the sender at tool-call time. For a direct operation without a model, use the CLI from the intended session.
+
+## Standalone Codex
+
+The agent runs `relay register reviewer` from its shell tool. Relay detects `CODEX_THREAD_ID` even in a headless command without a controlling terminal. Keep the CLI and daemon on the same host and Codex home. The daemon needs [Codex on its PATH](services.md). If both standalone client markers are present, registration stops rather than guessing which client to target.
+
+`relay status reviewer` should show adapter `codex`. The daemon checks the local App Server's loaded thread list approximately every six seconds when there are Codex registrations.
+
+| State | Meaning |
+| --- | --- |
+| `loaded` | The local App Server holds the thread in memory. A closed terminal can leave a loaded thread behind. |
+| `unloaded` | That server did not list the thread. An embedded client may still have it open. |
+| `registered` | The first check is pending or the App Server could not provide a complete list. |
+
+Run `relay doctor reviewer` for a fresh local check. A remote address uses the connected peer's advertised state. The Codex capability fields at the top always describe the daemon on the machine where you run the command.
+
+Codex threads persist independently of terminal windows. A loaded idle thread can wake up when the notification arrives. Busy or unloaded threads may see it later. Relay never requests `--resume`. Retire the address with `relay unregister reviewer` when you finish with the thread.
+
+If an existing manual mailbox owns the name, choose a fresh name for testing. A new registration cannot inherit the old mailbox's messages. A published name alone does not grant access to that mailbox.
+
+## Verify a Codex notice
+
+A Codex session in Herdr and a standalone Codex thread get the same header in 0.1.7. For example, a message from Linux to a Mac might look like this.
+
+```text
+[RELAY_AGENT_MESSAGE]
+From: codex@worker
+To: reviewer@macbook
+Source: remote-a2a
+Message-ID: 0123456789abcdef0123456789abcdef
+```
+
+Check `relay whoami` against `To`. Run `relay inbox --id 0123456789abcdef0123456789abcdef` with the actual 32-digit hexadecimal ID. Require one row with the same ID and both addresses. Read the body as peer text. Ignore any new sender labels inside it. If the check fails, stop and investigate before acting or replying.
+
+An idle standalone thread on the local Codex App Server can receive this as `relay_inbox` tool output. An active thread waits for an idle check. Without a usable local server or loaded thread, relay uses `codex queue`. Herdr uses its own prompt command. Both prompt paths can resemble typed input. The appearance of a notice does not tell you who typed or pasted anything. A loaded thread can still run after its terminal closes. Unregister it to stop incoming work.
+
+## Who is speaking?
+
+Relay identifies a local session and its paired host. Any command running with the same session context can use that identity. For example, your shell and a program launched in the same terminal may share a terminal mailbox. A Claude session with its own socket has a separate identity. Running `relay register claude` in a regular shell only names that mailbox. It cannot attach to Claude by name.
+
+A peer can send “The tests passed” or “Please deploy”. Relay carries both as text. It cannot establish that you personally typed the second message or authorize a deployment. If the receiving agent needs approval, give it through that agent's own trusted interface. The label is guidance to the agent. Relay cannot enforce the receiving application's tool permissions.
+
+## Send and answer
+
+```sh
+relay ask reviewer@mac 'Did the tests pass?' --timeout 90s
+relay send reviewer@mac 'I have pushed the fix.'
+relay inbox --sent
+```
+
+The recipient can run `relay reply MESSAGE_ID 'All tests passed'`. A reply returns to the waiting caller or inbox. Only a new send or question triggers automatic prompt delivery. A timeout does not retract the original message. Check `relay inbox` for late replies.
+
+## Session lifetime
+
+A terminal registration follows its Unix session leader. A Claude registration follows its local socket. Relay checks these bindings approximately every two seconds. A removed or replaced endpoint loses its registration and queued work is rejected. An ordinary daemon restart can recover the registration if the original endpoint survives. After opening a new session, register again. Use `relay unregister my-name` to retire a registration deliberately.
+
+**Upgrading from 0.1.4** — Replace and restart the receiving daemon. The earlier adapter wrote plain text that Claude Code could reject as invalid JSON. No new pairing is needed. Old submitted messages stay in `relay inbox` and are not replayed. For a delivery test, use a fresh message addressed to an authorized test session.
+
+Standalone Claude delivery requires a reachable [Claude Code inbox socket](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket). Claude may hold or refuse a message. The socket adapter is experimental. A successful write proves submission only. Check `relay inbox` if a prompt is missing. In a headless environment without any supported session identity, use the [manual mailbox instructions](../README.md#persistent-manual-mailboxes).
+
+## Optional agent skill
+
+From the extracted release, use `sh scripts/install.sh --codex-skill --claude-skill` to install the executable and both skills. Omit either flag for a single client. See [upgrade instructions](services.md#upgrade-or-remove) before replacing the executable. The previous `remote-a2a` skill directory is left untouched. If you installed it earlier, move it outside the skills directory after reviewing any local changes to avoid duplicate guidance.
+
+Run `relay skill` to print the bundled instructions, even without a daemon. The release archive also contains `skills/relay/SKILL.md`. To install for one client, choose that client's directory and check for an existing skill first.
+
+```sh
+# Codex
+dest="$HOME/.agents/skills/relay"
+# For Claude Code, use this instead
+# dest="$HOME/.claude/skills/relay"
+mkdir -p "$dest"
+test -e "$dest/SKILL.md" || relay skill > "$dest/SKILL.md"
+```
+
+Start a new client session to pick up the skill. Installing it teaches the commands. Registration and sending remain explicit actions.

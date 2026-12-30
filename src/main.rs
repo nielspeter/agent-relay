@@ -1,0 +1,272 @@
+mod api;
+mod codex;
+mod core;
+mod delivery;
+mod doctor;
+mod herdr;
+mod link;
+mod mcp;
+mod network;
+mod session;
+mod store;
+use anyhow::{Context, Result, ensure};
+use api::Action;
+use clap::{Parser, Subcommand};
+use serde_json::Value;
+use std::{
+    fs,
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+    path::{Path, PathBuf},
+};
+use tokio::{
+    net::UnixListener,
+    task::{LocalSet, spawn_local},
+    time::Duration,
+};
+
+#[derive(Parser)]
+#[command(
+    name = "relay",
+    version,
+    about,
+    after_help = "Quick start (with a running daemon)
+  relay register my-name          Publish this session to paired hosts
+  relay whoami                    Verify the active address
+  relay agents                    List available recipients
+  relay doctor reviewer@mac       Diagnose a delivery route
+  relay ask reviewer@mac 'Ready?' Ask and wait for a reply
+  relay inbox                     Check received messages
+
+Use relay register -h for automatic detection or relay skill for the agent guide."
+)]
+struct Cli {
+    /// Print machine-readable results.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Use the current Codex thread or Claude inbox even inside Herdr.
+    #[arg(long, global = true)]
+    native: bool,
+    #[command(subcommand)]
+    command: Cmd,
+}
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run one foreground relay for this user.
+    Start {
+        #[arg(long)]
+        host: Option<String>,
+        /// Discover peers and listen only on the local Tailscale IPv4 address.
+        #[arg(long)]
+        tailscale: bool,
+        #[arg(long, default_value_t = 47319)]
+        port: u16,
+    },
+    /// Restricted SSH peer transport helper.
+    Peer {
+        #[arg(long, required = true)]
+        stdio: bool,
+    },
+    /// Print the bundled agent skill as Markdown.
+    Skill,
+    /// Serve messaging tools and prompts over MCP stdio.
+    Mcp,
+    #[command(flatten)]
+    Api(Action),
+}
+
+fn home() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("RELAY_HOME") {
+        return Ok(dir.into());
+    }
+    Ok(
+        PathBuf::from(std::env::var_os("HOME").context("set HOME or RELAY_HOME")?)
+            .join(".remote-a2a"),
+    )
+}
+
+fn bind(path: &Path) -> Result<UnixListener> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        ensure!(
+            meta.file_type().is_socket(),
+            "refusing to overwrite {}",
+            path.display()
+        );
+        fs::remove_file(path)?;
+    }
+    UnixListener::bind(path).with_context(|| format!("bind local socket {}", path.display()))
+}
+
+async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let md = fs::symlink_metadata(dir)?;
+    // SAFETY: geteuid has no arguments or preconditions.
+    ensure!(
+        md.is_dir() && md.uid() == unsafe { libc::geteuid() } && md.mode() & 0o077 == 0,
+        "RELAY_HOME must be a private directory (chmod 700)"
+    );
+    let lock = fs::File::create(dir.join("lock"))?;
+    lock.try_lock()
+        .context("another relay owns this directory")?;
+    let api = bind(&dir.join("api.sock"))?;
+    let peer = bind(&dir.join("peer.sock"))?;
+    let s = core::Core::open(&dir.join("relay.sqlite"), host)?;
+    eprintln!("relay {} ready at {}", s.borrow().disk.host, dir.display());
+    spawn_local(session::run(s.clone()));
+    spawn_local(herdr::run(s.clone()));
+    spawn_local(network::maintain(s.clone(), port));
+    if tailscale {
+        spawn_local(network::tailscale(s.clone(), port));
+    }
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut expiry = tokio::time::interval(Duration::from_secs(30));
+    loop {
+        tokio::select! {
+            _=tokio::signal::ctrl_c()=>break,
+            _=term.recv()=>break,
+            _=expiry.tick()=>s.borrow_mut().edit(|d|{d.expire();Ok(())})?,
+            result=api.accept()=>{
+                let (conn,_)=result?;
+                let s=s.clone();
+                spawn_local(async move{if let Err(e)=api::serve(s,conn).await{eprintln!("client: {e}")}});
+            }
+            result=peer.accept()=>{
+                let (conn,_)=result?;
+                let (r,w)=conn.into_split();
+                let s=s.clone();
+                spawn_local(async move{
+                    if let Err(e)=link::run(s,r,w,link::Endpoint{expected:None,node:None}).await{eprintln!("peer: {e}")}
+                });
+            }
+        }
+    }
+    for path in ["api.sock", "peer.sock"] {
+        fs::remove_file(dir.join(path))?
+    }
+    Ok(())
+}
+
+// Do not use io::copy here. On Linux its socket-to-pipe splice fast path
+// can block the pipe reader while waiting for the next socket frame. The
+// remote peer needs the first frame before it can produce that next frame.
+fn pump(mut src: impl std::io::Read, mut dst: impl std::io::Write) -> std::io::Result<()> {
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        let n = match src.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        dst.write_all(&buffer[..n])?;
+        dst.flush()?;
+    }
+}
+
+// Keep blocking stdin on a detached thread. Tokio's stdin worker can otherwise
+// hold the SSH helper alive after the daemon has already closed its end.
+fn bridge(dir: &Path) -> Result<()> {
+    use std::{io, net::Shutdown, os::unix::net::UnixStream};
+    let incoming = UnixStream::connect(dir.join("peer.sock"))?;
+    let mut outgoing = incoming.try_clone()?;
+    std::thread::spawn(move || {
+        if let Err(e) = pump(io::stdin().lock(), &mut outgoing) {
+            eprintln!("SSH input: {e}");
+        }
+        let _ = outgoing.shutdown(Shutdown::Write);
+    });
+    pump(incoming, io::stdout().lock())?;
+    Ok(())
+}
+
+fn render(value: Value, json: bool) {
+    if json {
+        println!("{value}");
+        return;
+    }
+    match value {
+        Value::String(s) => println!("{s}"),
+        Value::Array(rows) if rows.first().is_some_and(|r| r.get("address").is_some()) => {
+            println!("{:30} {:14} {:12} STATE", "ADDRESS", "PROVIDER", "ADAPTER");
+            for r in rows {
+                let v = |k: &str| r[k].as_str().unwrap_or("-");
+                println!(
+                    "{:30} {:14} {:12} {}",
+                    v("address"),
+                    v("provider"),
+                    v("adapter"),
+                    v("state")
+                );
+            }
+        }
+        other => println!("{other:#}"),
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    LocalSet::new()
+        .run_until(async move {
+            if cli.native {
+                ensure!(
+                    matches!(
+                        &cli.command,
+                        Cmd::Api(
+                            Action::Register {
+                                manual: false,
+                                pane: None,
+                                ..
+                            } | Action::Whoami
+                                | Action::Send { .. }
+                                | Action::Ask { .. }
+                                | Action::Reply { .. }
+                                | Action::Inbox { .. }
+                        )
+                    ),
+                    "--native requires a session command without --manual or --pane"
+                );
+            }
+            match cli.command {
+                Cmd::Start {
+                    host,
+                    tailscale,
+                    port,
+                } => start(&home()?, host, tailscale, port).await,
+                Cmd::Peer { .. } => bridge(&home()?),
+                Cmd::Skill => {
+                    let text = include_str!("../skills/relay/SKILL.md");
+                    if cli.json {
+                        render(Value::String(text.into()), true)
+                    } else {
+                        print!("{text}")
+                    }
+                    Ok(())
+                }
+                Cmd::Mcp => mcp::run(&home()?).await,
+                Cmd::Api(mut cmd) => {
+                    if let Action::Trust { key, .. } = &mut cmd {
+                        std::io::stdin().read_line(key)?;
+                        *key = key.trim().to_owned();
+                    }
+                    let result = if cli.native {
+                        let who = api::Caller {
+                            session: Some(session::Session::native()?),
+                            ..Default::default()
+                        };
+                        api::request_as(&home()?, who, cmd).await?
+                    } else {
+                        api::request(&home()?, cmd).await?
+                    };
+                    render(result, cli.json);
+                    Ok(())
+                }
+            }
+        })
+        .await
+}
+
+#[cfg(test)]
+mod tests;

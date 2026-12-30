@@ -1,0 +1,535 @@
+use crate::{core::*, herdr, link, session::Session};
+use anyhow::{Context, Result, bail, ensure};
+use clap::Subcommand;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::Path;
+use tokio::{
+    io::BufReader,
+    net::UnixStream,
+    time::{Duration, sleep, timeout},
+};
+
+const MAX_RESPONSE: usize = 24 * 1024 * 1024;
+#[derive(Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// List agents, including those published by connected peers.
+    #[command(visible_alias = "list")]
+    Agents,
+    /// List paired hosts and Tailscale candidates.
+    Peers,
+    /// Check the daemon, connected peers and optional recipient without sending a message.
+    Doctor {
+        address: Option<String>,
+        /// Query local Tailscale discovery without opening a listener or pairing.
+        #[arg(long)]
+        tailscale: bool,
+    },
+    /// Generate a private pairing key for a host. Transfer it securely once.
+    Invite {
+        host: String,
+        #[arg(long)]
+        node: Option<String>,
+    },
+    /// Accept a pairing key from stdin.
+    Trust {
+        host: String,
+        #[arg(long)]
+        node: Option<String>,
+        #[arg(skip)]
+        key: String,
+    },
+    /// Stop sharing with a host and remove its key.
+    Revoke { host: String },
+    /// Persist an SSH route to a paired host.
+    Connect {
+        #[arg(long)]
+        ssh: String,
+        #[arg(long)]
+        peer: Option<String>,
+    },
+    /// Detect and publish this Herdr, Claude Code, Codex or terminal session.
+    #[command(after_help = "Examples
+  relay register reviewer          Run inside the target session
+  relay register                   Use the Herdr workspace name
+  relay register reviewer --pane w1:p2
+  relay whoami                     Check the active identity
+  relay status reviewer            Check the selected adapter
+
+Automatic detection
+  Herdr pane first, then a Claude inbox or Codex thread, then a terminal mailbox.
+  Registration publishes the name to paired hosts. Use relay unregister NAME
+  to remove it. A Codex thread stays registered after closing its terminal.")]
+    Register {
+        /// Public agent name. Required outside Herdr.
+        name: Option<String>,
+        /// Create a persistent mailbox and print its private token.
+        #[arg(long)]
+        manual: bool,
+        /// Select a Herdr pane from relay local.
+        #[arg(long, conflicts_with = "manual")]
+        pane: Option<String>,
+    },
+    /// Unpublish an agent and reject outstanding queued work.
+    Unregister { name: String },
+    /// Identify this caller.
+    Whoami,
+    /// Look up a published agent by unique name or name@host.
+    Status { address: String },
+    /// Send to a unique name or name@host without waiting for a reply.
+    Send { address: String, body: String },
+    /// Ask a unique name or name@host and wait for a correlated answer.
+    Ask {
+        address: String,
+        body: String,
+        #[arg(long, default_value = "2m")]
+        timeout: String,
+    },
+    /// Answer a received message by ID.
+    Reply { id: String, body: String },
+    /// Read received messages, or outbound receipts with --sent.
+    Inbox {
+        /// Select one ID. Fetching one incoming row records a received receipt.
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        sent: bool,
+    },
+    /// Inspect local Herdr agents before selecting a pane for publication.
+    Local,
+}
+#[derive(Serialize, Deserialize, Default)]
+pub struct Caller {
+    pub pane: Option<String>,
+    pub token: Option<String>,
+    pub session: Option<Session>,
+}
+impl Caller {
+    pub fn current(action: &Action) -> Result<Self> {
+        let var = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let pane = var("HERDR_PANE_ID");
+        let token = var("RELAY_SESSION");
+        let mut session = None;
+        if pane.is_none()
+            && token.is_none()
+            && matches!(
+                action,
+                Action::Register {
+                    manual: false,
+                    pane: None,
+                    ..
+                } | Action::Whoami
+                    | Action::Inbox { .. }
+                    | Action::Send { .. }
+                    | Action::Ask { .. }
+                    | Action::Reply { .. }
+            )
+        {
+            session = Some(Session::current()?);
+        }
+        Ok(Self {
+            pane,
+            token,
+            session,
+        })
+    }
+}
+
+pub fn duration(raw: &str) -> Result<Duration> {
+    let seconds = if let Some(m) = raw.strip_suffix('m') {
+        m.parse::<u64>()?.saturating_mul(60)
+    } else {
+        raw.strip_suffix('s').unwrap_or(raw).parse::<u64>()?
+    };
+    ensure!((1..=3600).contains(&seconds), "timeout must be 1s to 60m");
+    Ok(Duration::from_secs(seconds))
+}
+
+async fn caller(s: &Shared, who: &Caller) -> Result<Agent> {
+    let reg = s
+        .borrow()
+        .disk
+        .regs
+        .values()
+        .find(|r| match &who.token {
+            Some(token) => r.agent.adapter == "manual" && *token == r.binding,
+            None if who.pane.is_some() => {
+                r.agent.adapter == "herdr" && herdr::pane(r) == who.pane.as_deref()
+            }
+            None => who
+                .session
+                .as_ref()
+                .is_some_and(|session| session.matches(r)),
+        })
+        .cloned()
+        .context("unregistered caller, run relay register NAME in the intended session")?;
+    if reg.agent.adapter == "herdr" {
+        herdr::verify(&reg).await?;
+    }
+    ensure!(
+        s.borrow().disk.regs.get(&reg.agent.name) == Some(&reg),
+        "registration changed"
+    );
+    Ok(reg.agent)
+}
+
+fn row(host: &str, a: &Agent) -> Value {
+    json!({"address":format!("{}@{}",a.name,host),"provider":a.provider,"adapter":a.adapter,"state":a.state})
+}
+
+fn pair(s: &Shared, host: String, node: Option<String>, key: String) -> Result<()> {
+    ensure!(
+        valid(&host) && key.len() == 64 && hex::decode(&key).is_ok(),
+        "invalid host or pairing key"
+    );
+    ensure!(
+        node.as_ref().is_none_or(|n| valid(n)),
+        "invalid Tailscale node ID"
+    );
+    s.borrow_mut().edit(|d| {
+        ensure!(
+            host != d.host && !d.trust.contains_key(&host),
+            "host already registered"
+        );
+        ensure!(
+            !d.trust
+                .values()
+                .any(|p| p.key == key || node.is_some() && p.node == node),
+            "duplicate pairing key or Tailscale node"
+        );
+        d.trust.insert(
+            host,
+            Trust {
+                key,
+                node,
+                ssh: None,
+                pinned: None,
+            },
+        );
+        Ok(())
+    })
+}
+
+pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> {
+    use Action::*;
+    let host = s.borrow().disk.host.clone();
+    match action {
+        Doctor { address, tailscale } => Ok(crate::doctor::report(s, address, tailscale).await),
+        Agents => {
+            let c = s.borrow();
+            let mut list = c
+                .disk
+                .directory()
+                .values()
+                .map(|a| row(&host, a))
+                .collect::<Vec<_>>();
+            for (name, l) in &c.links {
+                if l.ready {
+                    list.extend(l.agents.values().map(|a| row(name, a)));
+                }
+            }
+            Ok(json!(list))
+        }
+        Local => {
+            let agents = herdr::agents().await?;
+            let workspaces = herdr::workspaces().await?;
+            let items = agents
+                .iter()
+                .map(|a| {
+                    let label = herdr::workspace_label(a, &workspaces);
+                    json!({
+                        "pane":a["pane_id"],"provider":a["agent"],
+                        "workspace":label,
+                        "default_address":label.filter(|s|valid(s)).map(|s|format!("{s}@{host}")),
+                        "name":a["name"],"state":a["agent_status"]
+                    })
+                })
+                .collect::<Vec<_>>();
+            Ok(json!(items))
+        }
+        Status { address } => {
+            let c = s.borrow();
+            let full = c.qualify(&address)?;
+            let (_, host) = full.split_once('@').context("missing host")?;
+            Ok(row(host, &c.resolve(&full)?))
+        }
+        Peers => {
+            let c = s.borrow();
+            let mut list = vec![];
+            for (name, p) in &c.disk.trust {
+                let link = c.links.get(name);
+                list.push(json!({"host":name,"trusted":true,"node":p.node,"ssh":p.ssh,"transport":link.map(|l|&l.transport),
+                    "connected":link.is_some_and(|l|l.ready),"pinned":p.pinned,"candidate":p.node.as_ref().and_then(|n|c.candidates.get(n))}));
+            }
+            for (node, v) in &c.candidates {
+                if !c.disk.trust.values().any(|p| p.node.as_ref() == Some(node)) {
+                    list.push(json!({"host":v.name,"trusted":false,"node":node,"candidate":v,"connected":false}));
+                }
+            }
+            Ok(
+                json!({"local":host,"identity":c.disk.identity,"peers":list,"tailscale_error":c.tailscale_error}),
+            )
+        }
+        Invite { host, node } => {
+            let key = random();
+            pair(s, host, node, key.clone())?;
+            Ok(json!(key))
+        }
+        Trust { host, node, key } => {
+            pair(s, host, node, key)?;
+            Ok(json!("paired"))
+        }
+        Revoke { host } => {
+            let mut c = s.borrow_mut();
+            c.edit(|d| {
+                d.trust.remove(&host).context("unknown host")?;
+                for m in &mut d.mail {
+                    if (m.message.sender() == host || m.message.recipient() == host)
+                        && m.status.waiting()
+                    {
+                        m.status = crate::core::Status::Rejected
+                    }
+                }
+                Ok(())
+            })?;
+            if let Some(link) = c.links.remove(&host) {
+                let _ = link.cancel.send(());
+            }
+            Ok(json!("revoked"))
+        }
+        Connect { ssh, peer } => {
+            ensure!(valid(&ssh), "use an SSH config alias");
+            let name = peer.unwrap_or_else(|| ssh.clone());
+            s.borrow_mut().edit(|d| {
+                d.trust.get_mut(&name).context("pair first")?.ssh = Some(ssh);
+                Ok(())
+            })?;
+            Ok(json!(
+                "route saved; check relay peers for connection status"
+            ))
+        }
+        Register { name, manual, pane } => {
+            let reg = if manual {
+                Registration {
+                    agent: Agent {
+                        name: name.context("manual mailbox needs a name")?,
+                        session: id(),
+                        adapter: "manual".into(),
+                        provider: "manual".into(),
+                        state: "idle".into(),
+                    },
+                    binding: random(),
+                }
+            } else if let Some(pane) = pane.as_deref().or(who.pane.as_deref()) {
+                herdr::register(pane, name).await?
+            } else {
+                who.session
+                    .as_ref()
+                    .context("no standalone session, unset RELAY_SESSION or use --manual")?
+                    .register(name.context("provide a name outside Herdr")?)
+                    .await?
+            };
+            reg.agent.check()?;
+            s.borrow_mut().edit(|d| {
+                ensure!(d.regs.len() < 128, "directory full");
+                ensure!(
+                    !d.regs.contains_key(&reg.agent.name),
+                    "name taken. Choose a different name"
+                );
+                ensure!(
+                    manual
+                        || !d.regs.values().any(|r| r.agent.adapter == reg.agent.adapter
+                            && if reg.agent.adapter == "herdr" {
+                                herdr::pane(r) == herdr::pane(&reg)
+                            } else {
+                                r.binding == reg.binding
+                            }),
+                    "session already registered"
+                );
+                d.regs.insert(reg.agent.name.clone(), reg.clone());
+                Ok(())
+            })?;
+            if manual {
+                Ok(json!(reg.binding))
+            } else {
+                Ok(json!(format!("{}@{host}", reg.agent.name)))
+            }
+        }
+        Unregister { name } => {
+            s.borrow_mut().edit(|d| {
+                ensure!(d.regs.contains_key(&name), "unknown agent");
+                d.unpublish(&name);
+                Ok(())
+            })?;
+            Ok(json!("unpublished"))
+        }
+        Whoami => Ok(json!(format!("{}@{host}", caller(s, &who).await?.name))),
+        Inbox { sent, id } => {
+            ensure!(id.as_deref().is_none_or(uid), "expected a relay message ID");
+            let a = caller(s, &who).await?;
+            let mut c = s.borrow_mut();
+            let rows: Vec<_> = c
+                .disk
+                .mail
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| {
+                    let m = &r.message;
+                    let owned = if sent {
+                        m.sender() == host && m.src == a.session
+                    } else {
+                        m.recipient() == host && m.dst == a.session
+                    };
+                    (owned && id.as_ref().is_none_or(|id| id == &m.id)).then_some(i)
+                })
+                .collect();
+            // Only a targeted, unambiguous fetch is evidence of inbox access.
+            // Keep the transport result separate so uncertain submissions stay visible.
+            if !sent
+                && id.is_some()
+                && let [i] = rows.as_slice()
+                && !c.disk.mail[*i].fetched
+            {
+                c.edit(|d| {
+                    d.mail[*i].fetched = true;
+                    Ok(())
+                })?;
+            }
+            let msgs = rows
+                .into_iter()
+                .map(|i| {
+                    let r = &c.disk.mail[i];
+                    let m = &r.message;
+                    let receipt = if c.disk.answer(m).is_some() {
+                        json!("answered")
+                    } else if r.fetched {
+                        json!("received")
+                    } else {
+                        json!(r.status)
+                    };
+                    json!({"id":m.id,"from":m.from,"to":m.to,"body":m.body,"reply_to":m.reply_to,
+                       "asked":m.asked,"created":m.created,"status":r.status,"receipt":receipt})
+                })
+                .collect::<Vec<_>>();
+            Ok(json!(msgs))
+        }
+        Send { address, body } => {
+            submit(s, &caller(s, &who).await?, &address, body, None, None).await
+        }
+        Ask {
+            address,
+            body,
+            timeout,
+        } => {
+            submit(
+                s,
+                &caller(s, &who).await?,
+                &address,
+                body,
+                Some(duration(&timeout)?),
+                None,
+            )
+            .await
+        }
+        Reply { id, body } => {
+            let agent = caller(s, &who).await?;
+            let old = {
+                let c = s.borrow();
+                let mut matches = c.disk.mail.iter().filter(|m| {
+                    m.message.dst == agent.session
+                        && m.message.recipient() == host
+                        && m.message.id == id
+                });
+                let old = matches.next().context("no such received message")?;
+                ensure!(matches.next().is_none(), "ambiguous message ID");
+                ensure!(
+                    !matches!(
+                        old.status,
+                        crate::core::Status::Expired | crate::core::Status::Rejected
+                    ),
+                    "message no longer eligible"
+                );
+                old.message.clone()
+            };
+            submit(s, &agent, &old.from, body, None, Some(&old)).await
+        }
+    }
+}
+
+async fn submit(
+    s: &Shared,
+    a: &Agent,
+    address: &str,
+    body: String,
+    wait: Option<Duration>,
+    reply: Option<&Message>,
+) -> Result<Value> {
+    let full = s.borrow().qualify(address)?;
+    let m = s.borrow_mut().send(a, &full, body, wait.is_some(), reply)?;
+    let Some(limit) = wait else {
+        let status = s.borrow().disk.mail.last().unwrap().status;
+        return Ok(json!({"id":m.id,"status":status}));
+    };
+    timeout(limit, async {
+        loop {
+            {
+                let c = s.borrow();
+                if let Some(answer) = c.disk.answer(&m) {
+                    return Ok(json!(answer.body));
+                }
+                let entry = c
+                    .disk
+                    .mail
+                    .iter()
+                    .find(|r| r.message == m)
+                    .context("message expired")?;
+                if matches!(
+                    entry.status,
+                    Status::Rejected | Status::Uncertain | Status::Expired
+                ) {
+                    bail!("{}: {:?}", m.id, entry.status)
+                }
+            }
+            sleep(Duration::from_millis(100)).await
+        }
+    })
+    .await
+    .with_context(|| format!("{} timed out; late replies go to relay inbox", m.id))?
+}
+
+pub async fn serve(
+    s: Shared,
+    conn: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+) -> Result<()> {
+    let (r, mut w) = tokio::io::split(conn);
+    let mut r = BufReader::new(r);
+    let (caller, action): (Caller, Action) =
+        timeout(Duration::from_secs(10), link::read(&mut r, link::MAX_FRAME)).await??;
+    let result = dispatch(&s, caller, action)
+        .await
+        .map_err(|e| format!("{e:#}"));
+    link::write(&mut w, &result, MAX_RESPONSE).await
+}
+
+pub async fn request(dir: &Path, action: Action) -> Result<Value> {
+    request_as(dir, Caller::current(&action)?, action).await
+}
+
+pub async fn request_as(dir: &Path, who: Caller, action: Action) -> Result<Value> {
+    let stream = UnixStream::connect(dir.join("api.sock"))
+        .await
+        .context("cannot connect to local relay; check relay start and socket permissions")?;
+    exchange(stream, who, action).await
+}
+
+pub async fn exchange(
+    mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    who: Caller,
+    action: Action,
+) -> Result<Value> {
+    link::write(&mut stream, &(who, action), link::MAX_FRAME).await?;
+    let result: Result<Value, String> =
+        link::read(&mut BufReader::new(stream), MAX_RESPONSE).await?;
+    result.map_err(anyhow::Error::msg)
+}

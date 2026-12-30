@@ -1,0 +1,15 @@
+[Unit]
+Description=Agent Relay
+After=network.target
+
+[Service]
+Type=simple
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=-%h/.config/remote-a2a/environment
+ExecStart=%h/.local/bin/relay start
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

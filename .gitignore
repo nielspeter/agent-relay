@@ -1,0 +1,19 @@
+/target/
+/dist/
+*.sqlite*
+.DS_Store
+
+# Local planning, host inventory and historical test notes
+/INVENTORY.md
+/PLAN.md
+/reports/
+/docs/verification.md
+/.remote-a2a*/
+.env
+.env.*
+*.pem
+*.p12
+*.key
+*.log
+__pycache__/
+node_modules/

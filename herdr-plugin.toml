@@ -1,0 +1,18 @@
+id = "remote.a2a"
+name = "Agent Relay"
+version = "0.1.11"
+min_herdr_version = "0.9.5"
+description = "Inspect relay peers and publish a named agent to paired hosts"
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "publish"
+title = "Publish current agent under its workspace name"
+contexts = ["workspace"]
+command = ["sh", "scripts/plugin.sh", "publish"]
+
+[[panes]]
+id = "directory"
+title = "Relay directory"
+placement = "overlay"
+command = ["sh", "scripts/plugin.sh", "directory"]

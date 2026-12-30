@@ -1,0 +1,88 @@
+"""Portable stdio routing tests with two Codex IDs and a disposable Claude socket."""
+import json
+from pathlib import Path
+import socket
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+binary = str(Path(sys.argv[1]).resolve())
+alice = "12345678-9abc-7000-8000-0123456789ab"
+bob = "12345678-9abc-7000-8000-0123456789cd"
+
+
+def client(**extra):
+    return sp.Popen([binary, "mcp"], env=dict(env, **extra), stdin=sp.PIPE, stdout=sp.PIPE,
+                    text=True, start_new_session=True)
+
+
+def call(proc, tool, thread=None, fail=False, meta=None, **args):
+    params = dict(name="relay_"+tool, arguments=args)
+    if thread is not None:
+        params["_meta"] = {"threadId": thread}
+    if meta is not None:
+        params["_meta"] = meta
+    print(json.dumps(dict(id=1, jsonrpc="2.0", method="tools/call", params=params)),
+          file=proc.stdin, flush=True)
+    result = json.loads(proc.stdout.readline())["result"]
+    assert result["isError"] == fail, (tool, result)
+    return result["content"][0]["text"]
+
+
+with tempfile.TemporaryDirectory(dir="/tmp") as work:
+    root = Path(work)
+    env = dict(HOME=work, PATH=work+":/usr/bin:/bin", HERDR_PANE_ID="stale")
+    cli = root / "codex"
+    cli.write_text('#!/bin/sh\nif test "$2" = --help; then echo "--thread --message"; fi\n')
+    cli.chmod(0o700)
+    daemon = sp.Popen([binary, "start", "--host", "fixture"], env=env)
+    try:
+        for _ in range(100):
+            if (root / ".remote-a2a/api.sock").is_socket():
+                break
+            time.sleep(.05)
+        with client() as p:
+            call(p, "register", fail=True, name="missing")
+            call(p, "register", alice, fail=True, name="alice", pane="stale")
+            call(p, "register", alice, fail=True, name="alice", manual=True)
+            assert call(p, "register", alice, name="alice") == "alice@fixture"
+            call(p, "register", bob, fail=True, name="alice")
+            call(p, "register", alice, fail=True, name="duplicate")
+            assert call(p, "register", bob, name="bob") == "bob@fixture"
+            assert call(p, "whoami", alice.upper()) == "alice@fixture"
+            assert call(p, "whoami", bob) == "bob@fixture"
+            assert call(p, "whoami", meta={"x-codex-turn-metadata":{"thread_id":alice}}) == "alice@fixture"
+            call(p, "whoami", meta={"threadId":bob,"x-codex-turn-metadata":{"thread_id":alice}}, fail=True)
+            call(p, "whoami", threadId=alice, fail=True)
+            call(p, "whoami", fail=True)
+            call(p, "whoami", "invalid", fail=True)
+            call(p, "unregister", alice, name="alice", fail=True)
+            call(p, "send", alice, fail=True, threadId=bob, address="bob", body="wrong")
+            mid = json.loads(call(p, "send", alice, address="bob", body="fixture"))["id"]
+            assert json.loads(call(p, "inbox", alice, id=mid)) == []
+            call(p, "reply", alice, id=mid, body="wrong", fail=True)
+            received, = json.loads(call(p, "inbox", bob, id=mid))
+            assert (received["from"],received["to"]) == ("alice@fixture","bob@fixture")
+            call(p, "reply", bob, id=mid, body="ok")
+            answer, = json.loads(call(p, "inbox", alice))
+            assert answer["from"] == "bob@fixture" and answer["reply_to"] == mid
+            assert alice not in call(p, "agents") and bob not in call(p, "agents")
+        with client(CODEX_THREAD_ID=alice) as p:
+            call(p,"whoami",bob,fail=True)
+        with client(RELAY_SESSION="manual") as p:
+            call(p,"register",name="unsafe",fail=True)
+        with socket.socket(socket.AF_UNIX) as sock:
+            path = root/"claude.sock"
+            sock.bind(str(path))
+            sock.listen()
+            with client(CLAUDE_CODE_MESSAGING_SOCKET="uds:"+str(path)) as p:
+                assert call(p, "register", name="review") == "review@fixture"
+                assert call(p, "whoami") == "review@fixture"
+                call(p, "whoami", alice, fail=True)
+                path.unlink()
+                call(p, "whoami", fail=True)
+        print("MCP per-call identity, mailbox isolation, replies, missing and conflicting contexts passed")
+    finally:
+        daemon.terminate()
+        daemon.wait(timeout=5)

@@ -1,0 +1,808 @@
+use super::*;
+use crate::{
+    api::{Caller, dispatch},
+    core::{Agent, Core, Registration, Shared, Status},
+};
+use serde_json::json;
+use std::process::Stdio;
+use tempfile::tempdir;
+use tokio::time::{sleep, timeout};
+
+fn node(dir: &Path, host: &str) -> Shared {
+    Core::open(&dir.join(host), Some(host.to_string())).unwrap()
+}
+fn caller(token: &str) -> Caller {
+    Caller {
+        pane: None,
+        token: Some(token.into()),
+        ..Caller::default()
+    }
+}
+async fn call(s: &Shared, token: &str, a: Action) -> Result<Value> {
+    // Exercise both halves of the local API, including its JSON framing.
+    let (client, server) = tokio::io::duplex(8192);
+    let (result, served) = tokio::join!(
+        api::exchange(client, caller(token), a),
+        api::serve(s.clone(), server)
+    );
+    served?;
+    result
+}
+async fn reg(s: &Shared, name: &str) -> String {
+    call(
+        s,
+        "",
+        Action::Register {
+            name: Some(name.into()),
+            manual: true,
+            pane: None,
+        },
+    )
+    .await
+    .unwrap()
+    .as_str()
+    .unwrap()
+    .to_string()
+}
+async fn trust(s: &Shared, host: &str, key: String) {
+    call(
+        s,
+        "",
+        Action::Trust {
+            host: host.into(),
+            node: None,
+            key,
+        },
+    )
+    .await
+    .unwrap();
+}
+async fn invite(s: &Shared, host: &str) -> String {
+    call(
+        s,
+        "",
+        Action::Invite {
+            host: host.into(),
+            node: None,
+        },
+    )
+    .await
+    .unwrap()
+    .as_str()
+    .unwrap()
+    .into()
+}
+fn launch(s: &Shared, stream: tokio::io::DuplexStream) -> tokio::task::JoinHandle<Result<()>> {
+    let (r, w) = tokio::io::split(stream);
+    spawn_local(link::run(
+        s.clone(),
+        r,
+        w,
+        link::Endpoint {
+            expected: None,
+            node: None,
+        },
+    ))
+}
+fn connect(a: &Shared, b: &Shared) {
+    let (x, y) = tokio::io::duplex(8192);
+    launch(a, x);
+    launch(b, y);
+}
+async fn wait_for(mut f: impl FnMut() -> bool) {
+    timeout(Duration::from_secs(8), async {
+        while !f() {
+            sleep(Duration::from_millis(20)).await
+        }
+    })
+    .await
+    .unwrap()
+}
+async fn answer(s: &Shared, token: &str, body: &str) {
+    wait_for(|| {
+        s.borrow()
+            .disk
+            .mail
+            .iter()
+            .any(|m| m.message.asked && m.message.recipient() == s.borrow().disk.host)
+    })
+    .await;
+    let inbox = call(
+        s,
+        token,
+        Action::Inbox {
+            sent: false,
+            id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let question = inbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["asked"] == true)
+        .unwrap();
+    let id = question["id"].as_str().unwrap().to_string();
+    call(
+        s,
+        token,
+        Action::Reply {
+            id,
+            body: body.into(),
+        },
+    )
+    .await
+    .unwrap();
+}
+async fn ask(s: &Shared, token: &str, address: &str) -> Value {
+    call(
+        s,
+        token,
+        Action::Ask {
+            address: address.into(),
+            body: "Is this bidirectional?".into(),
+            timeout: "6s".into(),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn child_relay() {
+    let Ok(key) = std::env::var("RELAY_TEST_CHILD_KEY") else {
+        return;
+    };
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let s = node(tmp.path(), "linux");
+            trust(&s, "macbook", key).await;
+            let token = reg(&s, "backend").await;
+            // Leave stdout to the Rust test runner. stdin/stderr carry the two pipe directions.
+            let task = spawn_local(link::run(
+                s.clone(),
+                tokio::io::stdin(),
+                tokio::io::stderr(),
+                link::Endpoint {
+                    expected: None,
+                    node: None,
+                },
+            ));
+            wait_for(|| s.borrow().resolve("architect@macbook").is_ok()).await;
+            assert_eq!(
+                ask(&s, &token, "architect@macbook").await,
+                "answer from Mac"
+            );
+            answer(&s, &token, "answer from Linux").await;
+            wait_for(|| {
+                s.borrow()
+                    .disk
+                    .mail
+                    .iter()
+                    .all(|m| m.status == Status::Submitted)
+            })
+            .await;
+            task.abort();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn two_processes_one_stream_both_directions() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let s = node(tmp.path(), "macbook");
+            let key = invite(&s, "linux").await;
+            let token = reg(&s, "architect").await;
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::child_relay"])
+                .env("RELAY_TEST_CHILD_KEY", key)
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let task = spawn_local(link::run(
+                s.clone(),
+                child.stderr.take().unwrap(),
+                child.stdin.take().unwrap(),
+                link::Endpoint {
+                    expected: Some("linux".into()),
+                    node: None,
+                },
+            ));
+            answer(&s, &token, "answer from Mac").await;
+            assert_eq!(ask(&s, &token, "backend@linux").await, "answer from Linux");
+            sleep(Duration::from_millis(700)).await;
+            s.borrow_mut().links.clear();
+            let _ = task.await;
+            assert!(
+                timeout(Duration::from_secs(8), child.wait())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .success()
+            );
+            wait_for(|| s.borrow().links.is_empty()).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn directory_reconnect_revocation_and_late_reply() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            trust(&b, "a", invite(&a, "b").await).await;
+            let first = reg(&a, "alice").await;
+            connect(&a, &b);
+            wait_for(|| b.borrow().resolve("alice@a").is_ok()).await;
+            let other = reg(&b, "bob").await;
+            wait_for(|| a.borrow().resolve("bob@b").is_ok()).await;
+            let result = call(
+                &a,
+                &first,
+                Action::Ask {
+                    address: "bob@b".into(),
+                    body: "test".into(),
+                    timeout: "1s".into(),
+                },
+            )
+            .await;
+            assert!(result.unwrap_err().to_string().contains("timed out"));
+            a.borrow_mut().links.clear();
+            wait_for(|| b.borrow().links.is_empty()).await;
+            connect(&a, &b);
+            wait_for(|| b.borrow().resolve("alice@a").is_ok()).await;
+            answer(&b, &other, "late").await;
+            wait_for(|| a.borrow().disk.mail.len() == 2).await;
+            assert_eq!(
+                call(
+                    &a,
+                    &first,
+                    Action::Inbox {
+                        sent: false,
+                        id: None
+                    }
+                )
+                .await
+                .unwrap()[0]["body"],
+                "late"
+            );
+            call(
+                &a,
+                "",
+                Action::Unregister {
+                    name: "alice".into(),
+                },
+            )
+            .await
+            .unwrap();
+            wait_for(|| b.borrow().resolve("alice@a").is_err()).await;
+            call(&b, "", Action::Revoke { host: "a".into() })
+                .await
+                .unwrap();
+            wait_for(|| a.borrow().links.is_empty()).await;
+            assert!(a.borrow().resolve("bob@b").is_err());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn wrong_pairing_never_exposes_directory() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            invite(&a, "b").await;
+            invite(&b, "a").await;
+            let (x, y) = tokio::io::duplex(8192);
+            let (l, r) = tokio::join!(launch(&a, x), launch(&b, y));
+            assert!(l.unwrap().is_err() && r.unwrap().is_err());
+            assert!(a.borrow().links.is_empty() && b.borrow().links.is_empty());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn sqlite_recovery_and_identity_checks() {
+    let tmp = tempdir().unwrap();
+    let s = node(tmp.path(), "a");
+    let alice = reg(&s, "alice").await;
+    let bob = reg(&s, "bob").await;
+    assert!(call(&s, "wrong", Action::Whoami).await.is_err());
+    assert!(
+        call(
+            &s,
+            &alice,
+            Action::Send {
+                address: "bob@a".into(),
+                body: "bad\x1b[A".into()
+            }
+        )
+        .await
+        .is_err()
+    );
+    call(
+        &s,
+        &alice,
+        Action::Send {
+            address: "bob@a".into(),
+            body: "hello ' 🦀".into(),
+        },
+    )
+    .await
+    .unwrap();
+    s.borrow_mut()
+        .edit(|d| {
+            d.mail[0].status = Status::Submitting;
+            Ok(())
+        })
+        .unwrap();
+    drop(s);
+    let s = node(tmp.path(), "a");
+    let rows = call(
+        &s,
+        &bob,
+        Action::Inbox {
+            sent: false,
+            id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows[0]["body"], "hello ' 🦀");
+    assert_eq!(rows[0]["status"], "uncertain");
+    call(&s, "", Action::Unregister { name: "bob".into() })
+        .await
+        .unwrap();
+    let replacement = reg(&s, "bob").await;
+    assert!(call(&s, &bob, Action::Whoami).await.is_err());
+    assert_eq!(
+        call(
+            &s,
+            &replacement,
+            Action::Inbox {
+                sent: false,
+                id: None
+            }
+        )
+        .await
+        .unwrap(),
+        json!([])
+    );
+}
+
+#[test]
+fn tailscale_only_advertised_ipv4() {
+    let report = json!({"Self":{"TailscaleIPs":["100.70.1.1"]},"Peer":{
+        "key":{"ID":"node1","HostName":"a","Online":true,"TailscaleIPs":["100.70.1.2"]},
+        "other":{"ID":"unrelated","TailscaleIPs":["10.0.0.1"]}}});
+    let (_, peers) = network::parse_report(report.to_string().as_bytes()).unwrap();
+    assert_eq!(peers.len(), 1);
+    assert!(peers["node1"].online);
+}
+#[tokio::test]
+async fn adapter_holds_replaced_target() {
+    let tmp = tempdir().unwrap();
+    let s = node(tmp.path(), "a");
+    let token = reg(&s, "sender").await;
+    s.borrow_mut()
+        .edit(|d| {
+            d.regs.insert(
+                "receiver".into(),
+                Registration {
+                    agent: Agent {
+                        name: "receiver".into(),
+                        session: core::id(),
+                        adapter: "herdr".into(),
+                        provider: "claude".into(),
+                        state: "blocked".into(),
+                    },
+                    binding: "p1|old".into(),
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+    let r = dispatch(
+        &s,
+        caller(&token),
+        Action::Send {
+            address: "receiver@a".into(),
+            body: "queued".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r["status"], "queued");
+    s.borrow_mut()
+        .edit(|d| {
+            d.unpublish("receiver");
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(s.borrow().disk.mail[0].status, Status::Rejected);
+}
+
+#[tokio::test]
+async fn mcp_denies_operator_tools() {
+    let v = mcp::handle(
+        Path::new("/"),
+        &json!({"id":1,"method":"tools/call","params":{"name":"relay_trust"}}),
+    )
+    .await;
+    assert_eq!(v["result"]["isError"], true)
+}
+
+#[tokio::test]
+async fn simulated_herdr_readiness_failure_and_replacement() {
+    // Isolate CLI environment changes in a child test process.
+    if std::env::var_os("RELAY_TEST_FIXTURE").is_none() {
+        let dir = tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::simulated_herdr_readiness_failure_and_replacement",
+            ])
+            .env("RELAY_TEST_FIXTURE", "1")
+            .env("RELAY_FIXTURE", dir.path())
+            .env(
+                "HERDR_BIN_PATH",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-herdr.sh"),
+            )
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = PathBuf::from(std::env::var_os("RELAY_FIXTURE").unwrap());
+    let set = |k: &str, v: &str| fs::write(dir.join(k), v).unwrap();
+    set("state", "working");
+    set("pid", "510");
+    set("foreground", "codex");
+    let s = node(&dir, "mac");
+    let sender = reg(&s, "sender").await;
+    let preview = call(&s, "", Action::Local).await.unwrap();
+    assert_eq!(preview[0]["default_address"], "writer@mac");
+    let published = call(
+        &s,
+        "",
+        Action::Register {
+            name: None,
+            manual: false,
+            pane: Some("w1:p1".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(published, "writer@mac");
+    let message = || Action::Send {
+        address: "writer".into(),
+        body: "One 'argument' with spaces".into(),
+    };
+    call(&s, &sender, message()).await.unwrap();
+    for state in ["working", "blocked", "unknown"] {
+        set("state", state);
+        herdr::reconcile(&s).await.unwrap();
+        assert!(!dir.join("prompts").exists());
+    }
+    set("state", "idle");
+    set("foreground", "bash");
+    herdr::reconcile(&s).await.unwrap();
+    assert!(!dir.join("prompts").exists());
+    set("foreground", "codex");
+    for _ in 0..2 {
+        herdr::reconcile(&s).await.unwrap()
+    }
+    let prompts = || fs::read_to_string(dir.join("prompts")).unwrap();
+    let id = s.borrow().disk.mail[0].message.id.clone();
+    assert!(prompts().starts_with("[RELAY_AGENT_MESSAGE]\nFrom: sender@mac\nTo: writer@mac\n"));
+    assert_eq!(
+        prompts().matches(&format!("relay inbox --id {id}")).count(),
+        1
+    );
+    assert!(!prompts().contains("One 'argument'"));
+    assert_eq!(s.borrow().disk.mail[0].status, Status::Submitted);
+    set("fail", "");
+    call(&s, &sender, message()).await.unwrap();
+    assert!(herdr::reconcile(&s).await.is_err());
+    herdr::reconcile(&s).await.unwrap();
+    assert_eq!(s.borrow().disk.mail[1].status, Status::Uncertain);
+    call(&s, &sender, message()).await.unwrap();
+    set("pid", "999");
+    herdr::reconcile(&s).await.unwrap();
+    assert_eq!(s.borrow().disk.mail[2].status, Status::Rejected);
+    assert_eq!(prompts().matches("[RELAY_AGENT_MESSAGE]").count(), 2);
+}
+
+#[tokio::test]
+async fn duplicate_and_forged_messages() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            trust(&b, "a", invite(&a, "b").await).await;
+            let token = reg(&a, "alice").await;
+            reg(&b, "bob").await;
+            connect(&a, &b);
+            wait_for(|| {
+                a.borrow().resolve("bob@b").is_ok() && b.borrow().resolve("alice@a").is_ok()
+            })
+            .await;
+            call(
+                &a,
+                &token,
+                Action::Send {
+                    address: "bob@b".into(),
+                    body: "hello".into(),
+                },
+            )
+            .await
+            .unwrap();
+            wait_for(|| b.borrow().disk.mail.len() == 1).await;
+            let mut copy = a.borrow().disk.mail[0].message.clone();
+            let mut c = b.borrow_mut();
+            assert_eq!(c.receive("a", copy.clone()).unwrap(), Status::Submitted);
+            copy.body = "different".into();
+            assert!(c.receive("a", copy.clone()).is_err());
+            copy.id = core::id();
+            copy.reply_to = Some(core::id());
+            assert!(c.receive("a", copy.clone()).is_err());
+            copy.reply_to = None;
+            copy.src = core::id();
+            assert!(c.receive("a", copy).is_err());
+            assert_eq!(c.disk.mail.len(), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tailscale_identity_required_before_exchange() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            let key = call(
+                &a,
+                "",
+                Action::Invite {
+                    host: "b".into(),
+                    node: Some("nodeB".into()),
+                },
+            )
+            .await
+            .unwrap();
+            call(
+                &b,
+                "",
+                Action::Trust {
+                    host: "a".into(),
+                    node: Some("nodeA".into()),
+                    key: key.as_str().unwrap().into(),
+                },
+            )
+            .await
+            .unwrap();
+            let attach = |s: &Shared, stream, host: &str, node: &str| {
+                let (r, w) = tokio::io::split::<tokio::io::DuplexStream>(stream);
+                spawn_local(link::run(
+                    s.clone(),
+                    r,
+                    w,
+                    link::Endpoint {
+                        expected: Some(host.into()),
+                        node: Some(node.into()),
+                    },
+                ))
+            };
+            let (x, y) = tokio::io::duplex(8192);
+            let (left, right) =
+                tokio::join!(attach(&a, x, "b", "other"), attach(&b, y, "a", "nodeA"));
+            assert!(left.unwrap().is_err() && right.unwrap().is_err());
+            assert!(a.borrow().links.is_empty());
+            let (x, y) = tokio::io::duplex(8192);
+            attach(&a, x, "b", "nodeB");
+            attach(&b, y, "a", "nodeA");
+            wait_for(|| a.borrow().links.get("b").is_some_and(|l| l.ready)).await;
+            assert_eq!(a.borrow().links["b"].transport, "tailscale");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rejects_large_frames() {
+    let mut bytes = &b"1234567890\n"[..];
+    assert!(link::read::<_, Value>(&mut bytes, 8).await.is_err());
+}
+
+#[tokio::test]
+async fn pinned_host_cannot_be_replaced_silently() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let other = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            let replacement = node(other.path(), "b");
+            let key = invite(&a, "b").await;
+            trust(&b, "a", key.clone()).await;
+            trust(&replacement, "a", key).await;
+            connect(&a, &b);
+            wait_for(|| a.borrow().links.get("b").is_some_and(|l| l.ready)).await;
+            a.borrow_mut().links.clear();
+            let (x, y) = tokio::io::duplex(8192);
+            let (left, right) = tokio::join!(launch(&a, x), launch(&replacement, y));
+            assert!(left.unwrap().is_err() && right.unwrap().is_err());
+            assert!(a.borrow().links.is_empty());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn queued_message_expires_and_unsent_outbox_recovers() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            trust(&b, "a", invite(&a, "b").await).await;
+            let token = reg(&a, "sender").await;
+            reg(&b, "target").await;
+            connect(&a, &b);
+            wait_for(|| a.borrow().resolve("target@b").is_ok()).await;
+            {
+                let mut c = a.borrow_mut();
+                let sender = c.resolve("sender@a").unwrap();
+                c.send(&sender, "target@b", "expires".into(), false, None)
+                    .unwrap();
+                c.send(&sender, "target@b", "recover".into(), false, None)
+                    .unwrap();
+                c.edit(|d| {
+                    d.mail[0].message.created = core::now() - core::TTL - 1;
+                    Ok(())
+                })
+                .unwrap();
+                c.links.clear();
+            }
+            wait_for(|| b.borrow().links.is_empty()).await;
+            drop(a);
+            let a = node(tmp.path(), "a");
+            assert_eq!(a.borrow().disk.mail[0].status, Status::Expired);
+            connect(&a, &b);
+            wait_for(|| a.borrow().disk.mail[1].status == Status::Submitted).await;
+            assert_eq!(b.borrow().disk.mail.len(), 1);
+            assert_eq!(b.borrow().disk.mail[0].message.body, "recover");
+            assert_eq!(call(&a, &token, Action::Whoami).await.unwrap(), "sender@a");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn short_names_require_unique_agents_and_never_appear_on_the_wire() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "worker");
+            let b = node(tmp.path(), "mac");
+            let sender = reg(&a, "codex").await;
+            reg(&b, "worker").await;
+            trust(&b, "worker", invite(&a, "mac").await).await;
+            connect(&a, &b);
+            wait_for(|| a.borrow().resolve("worker@mac").is_ok()).await;
+            {
+                let c = a.borrow();
+                assert_eq!(c.qualify("worker").unwrap(), "worker@mac");
+                assert_eq!(c.qualify("codex").unwrap(), "codex@worker");
+                assert!(c.resolve("worker").is_err());
+                for bad in ["missing", "worker@", "@mac", "worker@mac@other"] {
+                    assert!(c.qualify(bad).is_err());
+                }
+            }
+            reg(&a, "worker").await;
+            let err = call(
+                &a,
+                &sender,
+                Action::Send {
+                    address: "worker".into(),
+                    body: "test".into(),
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("worker@worker") && err.contains("worker@mac"));
+            assert!(a.borrow().disk.mail.is_empty());
+            call(
+                &a,
+                &sender,
+                Action::Send {
+                    address: "worker@mac".into(),
+                    body: "explicit".into(),
+                },
+            )
+            .await
+            .unwrap();
+            wait_for(|| b.borrow().disk.mail.len() == 1).await;
+            assert_eq!(b.borrow().disk.mail[0].message.to, "worker@mac");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn only_an_unambiguous_recipient_lookup_records_a_fetch() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let sender = reg(&s, "alice").await;
+    let receiver = reg(&s, "bob").await;
+    let unrelated = reg(&s, "other").await;
+    let sent = call(
+        &s,
+        &sender,
+        Action::Send {
+            address: "bob".into(),
+            body: "receipt".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let lookup = |sent_only| Action::Inbox {
+        id: Some(sent["id"].as_str().unwrap().into()),
+        sent: sent_only,
+    };
+    assert_eq!(
+        call(&s, &unrelated, lookup(false)).await.unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        call(&s, &sender, lookup(true)).await.unwrap()[0]["receipt"],
+        "submitted"
+    );
+    let mut second = s.borrow().disk.mail[0].clone();
+    second.message.from = "other@peer".into();
+    s.borrow_mut()
+        .edit(|d| {
+            d.mail.push(second);
+            Ok(())
+        })
+        .unwrap();
+    let result = call(&s, &receiver, lookup(false)).await.unwrap();
+    assert_eq!(result.as_array().unwrap().len(), 2);
+    assert!(s.borrow().disk.mail.iter().all(|row| !row.fetched));
+    s.borrow_mut()
+        .edit(|d| {
+            d.mail.pop();
+            d.mail[0].status = Status::Uncertain;
+            Ok(())
+        })
+        .unwrap();
+    let result = call(&s, &receiver, lookup(false)).await.unwrap();
+    assert_eq!(result[0]["receipt"], "received");
+    assert_eq!(result[0]["status"], "uncertain");
+    drop(s);
+    let s = node(dir.path(), "home");
+    assert_eq!(
+        call(&s, &sender, lookup(true)).await.unwrap()[0]["receipt"],
+        "received"
+    );
+}
+
+#[test]
+fn legacy_mail_row_without_fetch_marker_is_accepted() {
+    let row: core::Mail = serde_json::from_value(json!({
+        "message":{"id":core::id(),"from":"a@home","to":"b@home","src":core::id(),"dst":core::id(),
+            "body":"old","asked":false,"reply_to":null,"created":core::now()},
+        "status":"submitted"
+    }))
+    .unwrap();
+    assert!(!row.fetched);
+    assert_eq!(row.status, Status::Submitted);
+}
