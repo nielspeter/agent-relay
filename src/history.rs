@@ -1,6 +1,6 @@
 //! Only a local registration can access its history. Neither durable identities
-//! nor prior session IDs are ever advertised to peers or used to route messages.
-use crate::core::{Agent, Disk, Mail, Message, RETENTION, now, uid, valid};
+//! nor prior session IDs are ever advertised to peers.
+use crate::core::{Agent, Disk, Mail, Message, RETENTION, ReplyRoutes, now, uid, valid};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,6 +12,8 @@ struct Identity {
     name: String,
     sessions: BTreeSet<String>,
     retired: Option<u64>,
+    #[serde(default)]
+    adapter: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -52,6 +54,7 @@ impl Identities {
                     name: agent.name.clone(),
                     sessions: BTreeSet::new(),
                     retired: None,
+                    adapter: None,
                 },
             );
             key
@@ -62,6 +65,7 @@ impl Identities {
         }
         profile.name.clone_from(&agent.name);
         profile.retired = None;
+        profile.adapter = Some(agent.adapter.clone());
         profile.sessions.insert(agent.session.clone());
         Ok(())
     }
@@ -75,7 +79,13 @@ impl Identities {
     // Only migrate registrations whose session IDs are still in the old DB.
     // The address on a historical message never proves who owned that session.
     pub fn migrate(&mut self, agent: &Agent) -> Result<()> {
-        if self.owner(&agent.session).is_none() {
+        if let Some(p) = self
+            .0
+            .values_mut()
+            .find(|p| p.sessions.contains(&agent.session))
+        {
+            p.adapter = Some(agent.adapter.clone());
+        } else {
             self.bind(agent, false, None)?;
         }
         Ok(())
@@ -88,11 +98,41 @@ impl Identities {
         });
     }
 
-    pub fn list(&self) -> Value {
-        let mut rows: Vec<_> = self.0.iter().map(|(key,p)| {
-            json!({"id":key,"name":p.name,"active":p.retired.is_none(),"retired_at":p.retired})
-        }).collect();
-        rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    pub fn list(&self, host: &str, mail: &[Mail]) -> Value {
+        // Count only the local side of a message. The other host chooses
+        // its own session IDs, which can overlap with local ones.
+        let owners: BTreeMap<_, _> = self
+            .0
+            .iter()
+            .flat_map(|(id, p)| p.sessions.iter().map(move |sid| (sid, id)))
+            .collect();
+        let mut activity = BTreeMap::<&String, Vec<&Message>>::new();
+        let time = now();
+        for row in mail {
+            let m = &row.message;
+            if time.saturating_sub(m.created) >= RETENTION {
+                continue;
+            }
+            for (endpoint, session) in [(m.sender(), &m.src), (m.recipient(), &m.dst)] {
+                if endpoint == host
+                    && let Some(id) = owners.get(session)
+                {
+                    activity.entry(id).or_default().push(m);
+                }
+            }
+        }
+        let mut profiles: Vec<_> = self.0.iter().collect();
+        profiles.sort_by_key(|(_, p)| (&p.name, p.retired.is_some(), std::cmp::Reverse(p.retired)));
+        let mut rows = Vec::new();
+        for (key, p) in profiles {
+            let messages = activity.get(key).map(Vec::as_slice).unwrap_or_default();
+            let last = messages.iter().max_by_key(|m| m.created);
+            rows.push(json!({
+                "id":key,"name":p.name,"active":p.retired.is_none(),"retired_at":p.retired,
+                "adapter":p.adapter,"message_count":messages.len(),"last_activity":last.map(|m|m.created),
+                "last_message_id":last.map(|m|&m.id)
+            }));
+        }
         Value::Array(rows)
     }
 }
@@ -162,6 +202,66 @@ impl Filters {
 }
 
 impl Disk {
+    pub fn owns_endpoint(&self, agent: &Agent, row: &Mail, sent: bool) -> bool {
+        let (address, session) = row.message.endpoint(sent);
+        let Some((name, host)) = address.split_once('@') else {
+            return false;
+        };
+        host == self.host
+            && name == agent.name
+            && (session == agent.session
+                || (row.recoverable()
+                    && self
+                        .identities
+                        .owner(&agent.session)
+                        .is_some_and(|owner| owner.sessions.contains(session))))
+    }
+
+    pub fn reply_routes(&self, peer: &str) -> ReplyRoutes {
+        let mut routes = ReplyRoutes::default();
+        let mut previous = BTreeMap::new();
+        for owner in self
+            .identities
+            .0
+            .values()
+            .filter(|p| p.retired.is_none() && p.sessions.len() > 1)
+        {
+            let Some(agent) = self.available(&owner.name) else {
+                continue;
+            };
+            if !owner.sessions.contains(&agent.session) {
+                continue;
+            }
+            for session in &owner.sessions {
+                if session != &agent.session {
+                    previous.insert(session.as_str(), agent);
+                }
+            }
+        }
+        if previous.is_empty() {
+            return routes;
+        }
+        for row in &self.mail {
+            let m = &row.message;
+            let sent = m.sender() == self.host;
+            if !row.recoverable() || (if sent { m.recipient() } else { m.sender() }) != peer {
+                continue;
+            }
+            let (address, session) = m.endpoint(sent);
+            if let Some(agent) = previous.get(session)
+                && address.split_once('@') == Some((&agent.name, &self.host))
+            {
+                let map = if sent {
+                    &mut routes.sent
+                } else {
+                    &mut routes.received
+                };
+                map.insert(m.id.clone(), agent.session.clone());
+            }
+        }
+        routes
+    }
+
     pub fn receipt(&self, mail: &Mail) -> Value {
         if self.answer(&mail.message).is_some() {
             json!("answered")

@@ -60,11 +60,15 @@ enum Frame {
     Snapshot {
         revision: u64,
         agents: Vec<Agent>,
+        #[serde(default)]
+        routes: Option<ReplyRoutes>,
     },
     Delta {
         revision: u64,
         upsert: Vec<Agent>,
         removed: Vec<String>,
+        #[serde(default)]
+        routes: Option<ReplyRoutes>,
     },
     Refresh,
     Message {
@@ -181,6 +185,7 @@ pub async fn run<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 tag: tag.clone(),
                 transport,
                 agents: Directory::new(),
+                routes: None,
                 ready: false,
                 cancel,
             },
@@ -200,7 +205,12 @@ pub async fn run<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     result
 }
 
-fn update(link: &mut Link, mut dir: Directory, agents: Vec<Agent>) -> Result<()> {
+fn update(
+    link: &mut Link,
+    mut dir: Directory,
+    agents: Vec<Agent>,
+    routes: Option<ReplyRoutes>,
+) -> Result<()> {
     for a in agents {
         a.check()?;
         dir.insert(a.name.clone(), a);
@@ -211,6 +221,17 @@ fn update(link: &mut Link, mut dir: Directory, agents: Vec<Agent>) -> Result<()>
         .map(|a| &a.session)
         .collect::<std::collections::BTreeSet<_>>();
     ensure!(ids.len() == dir.len(), "duplicate session");
+    if let Some(r) = &routes {
+        ensure!(
+            r.sent.len() + r.received.len() <= CAP
+                && r.sent
+                    .iter()
+                    .chain(&r.received)
+                    .all(|(id, session)| uid(id) && ids.contains(session)),
+            "invalid reply routes"
+        );
+    }
+    link.routes = routes;
     link.agents = dir;
     link.ready = true;
     Ok(())
@@ -228,10 +249,14 @@ async fn receive<R: AsyncBufRead + Unpin>(
         let mut c = s.borrow_mut();
         let link = c.links.get_mut(host).context("disconnected")?;
         match frame {
-            Frame::Snapshot { revision, agents } => {
+            Frame::Snapshot {
+                revision,
+                agents,
+                routes,
+            } => {
                 ensure!(revision > 0, "invalid revision");
                 if revision >= rev {
-                    update(link, Directory::new(), agents)?;
+                    update(link, Directory::new(), agents, routes)?;
                     rev = revision
                 }
             }
@@ -239,6 +264,7 @@ async fn receive<R: AsyncBufRead + Unpin>(
                 revision,
                 upsert,
                 removed,
+                routes,
             } => {
                 if revision <= rev {
                     continue;
@@ -252,7 +278,7 @@ async fn receive<R: AsyncBufRead + Unpin>(
                 for name in removed {
                     dir.remove(&name);
                 }
-                update(link, dir, upsert)?;
+                update(link, dir, upsert, routes)?;
                 rev = revision;
             }
             Frame::Heartbeat => {}
@@ -311,6 +337,7 @@ async fn transmit<W: AsyncWrite + Unpin>(
     mut rx: mpsc::Receiver<Frame>,
 ) -> Result<()> {
     let mut previous = Directory::new();
+    let mut previous_routes = ReplyRoutes::default();
     let mut rev = 0;
     let mut refresh = true;
     let mut receipts = BTreeMap::new();
@@ -330,11 +357,13 @@ async fn transmit<W: AsyncWrite + Unpin>(
         {
             let mut c = s.borrow_mut();
             let dir = c.disk.directory();
-            if refresh || dir != previous {
+            let routes = c.disk.reply_routes(host);
+            if refresh || dir != previous || routes != previous_routes {
                 rev += 1;
                 if refresh {
                     frames.push(Frame::Snapshot {
                         revision: rev,
+                        routes: Some(routes.clone()),
                         agents: dir.values().cloned().collect(),
                     });
                     refresh = false;
@@ -351,11 +380,13 @@ async fn transmit<W: AsyncWrite + Unpin>(
                         .collect();
                     frames.push(Frame::Delta {
                         revision: rev,
+                        routes: Some(routes.clone()),
                         upsert,
                         removed,
                     });
                 }
                 previous = dir;
+                previous_routes = routes;
             }
             let link = c.links.get(host).context("disconnected")?;
             let mut rejected = Vec::new();

@@ -42,6 +42,18 @@ When you ask backend to send “ready” to reviewer, the tool arguments are `{"
 
 Do not put a fixed pane, thread, socket or mailbox token in a global configuration. MCP ignores inherited Herdr pane IDs. A native MCP registration uses the Codex or Claude adapter even inside Herdr. The equivalent CLI commands in the agent's own shell are `relay --native whoami`, `relay --native inbox` and `relay --native send reviewer ready`. A previous CLI registration for a Herdr pane remains separate. Continue using that pane's ordinary CLI or choose a fresh name for the native session. No automatic transfer of registrations or message history takes place.
 
+### When the shell and MCP disagree
+
+The `--native` flag applies to one command. After a native registration or recovery, use it for every session command from the same Claude or Codex shell.
+
+```sh
+relay --native whoami
+relay --native inbox
+relay --native inbox --sent
+```
+
+A plain CLI command can select a manual mailbox through `RELAY_SESSION` or a Herdr pane through `HERDR_PANE_ID`. If that selection has no registration, the error names the variable. Compare `relay --native whoami` with MCP `relay_whoami` before sending or registering again. Never share a mailbox token or socket path to diagnose a mismatch.
+
 If discovery works but identity fails, check `relay_whoami` from the client. A missing native identity requires a supported client context. An unregistered identity needs explicit publication. Existing manual callers with only their private `RELAY_SESSION` can still use the messaging tools. Registration, pairing and removal of other sessions are unavailable through MCP.
 
 ## Relay shortcuts
@@ -135,11 +147,13 @@ relay send reviewer@mac 'I have pushed the fix.'
 relay inbox --sent
 ```
 
-The recipient can run `relay reply MESSAGE_ID 'All tests passed'`. A reply returns to the waiting caller or inbox. Only a new send or question triggers automatic prompt delivery. A timeout does not retract the original message. Check `relay inbox` for late replies.
+Use `send` for a new message when you can continue working. Use `ask` when you need the answer now. Both notify the recipient. Answer either with `relay reply MESSAGE_ID 'All tests passed'`. A waiting call receives the answer directly. Otherwise Relay queues a reply notification for the original agent, even after a timeout. No second send or polling is needed. A reply ends the exchange.
+
+A reply notice includes `In-Reply-To`. Match it to `reply_to` in the incoming inbox row. The notice has its own `Message-ID`, which you use for the inbox lookup. A timeout does not retract the question. Check `relay inbox` if a notification is missing, especially when the receiving daemon predates reply notifications. Manual and terminal mailboxes only receive inbox entries.
 
 ## Session lifetime
 
-A terminal registration follows its Unix session leader. A Claude registration follows its local socket. Relay checks these bindings approximately every two seconds. A removed or replaced endpoint loses its registration and queued work is rejected. An ordinary daemon restart can recover the registration if the original endpoint survives. For a new session, choose between a fresh registration and [recovering the previous history](history.md) before publishing. MCP registration always starts fresh. Use `relay unregister my-name` to retire a registration deliberately.
+A terminal registration follows its Unix session leader. A Claude registration follows its local socket. Relay checks these bindings approximately every two seconds. A removed or replaced endpoint loses its registration and queued work is rejected. An ordinary daemon restart can recover the registration if the original endpoint survives. For a new session, choose between a fresh registration and [recovering history and unanswered requests](history.md) before publishing. MCP registration always starts fresh. Use `relay unregister my-name` to retire a registration deliberately.
 
 **Upgrading from 0.1.4** — Replace and restart the receiving daemon. The earlier adapter wrote plain text that Claude Code could reject as invalid JSON. No new pairing is needed. Old submitted messages stay in `relay inbox` and are not replayed. For a delivery test, use a fresh message addressed to an authorized test session.
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    api::{Caller, dispatch},
+    api::Caller,
     core::{Agent, Core, Registration, Shared, Status},
 };
 use serde_json::json;
@@ -413,9 +413,9 @@ async fn adapter_holds_replaced_target() {
             Ok(())
         })
         .unwrap();
-    let r = dispatch(
+    let r = call(
         &s,
-        caller(&token),
+        &token,
         Action::Send {
             address: "receiver@a".into(),
             body: "queued".into(),
@@ -524,6 +524,167 @@ async fn simulated_herdr_readiness_failure_and_replacement() {
     herdr::reconcile(&s).await.unwrap();
     assert_eq!(s.borrow().disk.mail[2].status, Status::Rejected);
     assert_eq!(prompts().matches("[RELAY_AGENT_MESSAGE]").count(), 2);
+}
+
+#[tokio::test]
+async fn a_retired_ask_cannot_consume_the_replacements_answer() {
+    let tmp = tempdir().unwrap();
+    let s = node(tmp.path(), "home");
+    let alice = reg(&s, "alice").await;
+    let bob = reg(&s, "bob").await;
+    let request = call(
+        &s,
+        &alice,
+        Action::Ask {
+            address: "bob".into(),
+            body: "before restart".into(),
+            timeout: "5s".into(),
+        },
+    );
+    tokio::pin!(request);
+    // Keep the API connection open but pause its poll loop during recovery.
+    tokio::select! {
+        result = &mut request => panic!("ask completed too early: {result:?}"),
+        _ = wait_for(|| !s.borrow().waiting_asks.is_empty()) => {}
+    }
+    call(
+        &s,
+        "",
+        Action::Unregister {
+            name: "alice".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let new = call(
+        &s,
+        "",
+        Action::Register {
+            name: Some("alice".into()),
+            resume: true,
+            resume_id: None,
+            manual: true,
+            pane: None,
+        },
+    )
+    .await
+    .unwrap();
+    answer(&s, &bob, "after restart").await;
+    assert!(
+        request
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("registration changed")
+    );
+    let rows = call(
+        &s,
+        new.as_str().unwrap(),
+        Action::Inbox {
+            sent: false,
+            id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows[0]["body"], "after restart");
+}
+
+#[tokio::test]
+async fn recovered_replies_require_both_hosts_and_the_original_peer() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            trust(&b, "a", invite(&a, "b").await).await;
+            let token = reg(&a, "alice").await;
+            reg(&b, "bob").await;
+            connect(&a, &b);
+            wait_for(|| a.borrow().resolve("bob@b").is_ok()).await;
+            let sent = call(
+                &a,
+                &token,
+                Action::Send {
+                    address: "bob@b".into(),
+                    body: "question".into(),
+                },
+            )
+            .await
+            .unwrap();
+            let id = sent["id"].as_str().unwrap();
+            wait_for(|| a.borrow().disk.mail[0].status == Status::Submitted).await;
+            call(&b, "", Action::Unregister { name: "bob".into() })
+                .await
+                .unwrap();
+            let bob = call(
+                &b,
+                "",
+                Action::Register {
+                    name: Some("bob".into()),
+                    resume: true,
+                    resume_id: None,
+                    manual: true,
+                    pane: None,
+                },
+            )
+            .await
+            .unwrap();
+            let session = b.borrow().disk.regs["bob"].agent.session.clone();
+            {
+                let mut c = b.borrow_mut();
+                assert_eq!(c.disk.reply_routes("a").received[id], session);
+                assert_eq!(c.disk.reply_routes("other"), core::ReplyRoutes::default());
+                for status in [
+                    Status::Rejected,
+                    Status::Expired,
+                    Status::Uncertain,
+                    Status::Queued,
+                ] {
+                    c.disk.mail[0].status = status;
+                    assert!(c.disk.reply_routes("a").received.is_empty());
+                    assert!(!c.disk.owns_endpoint(
+                        &c.disk.regs["bob"].agent,
+                        &c.disk.mail[0],
+                        false
+                    ));
+                }
+                c.disk.mail[0].status = Status::Submitted;
+                c.links.get_mut("a").unwrap().routes = None;
+            }
+            let reply = Action::Reply {
+                id: id.into(),
+                body: "answer".into(),
+            };
+            let err = call(&b, bob.as_str().unwrap(), reply).await.unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("does not support recovered replies")
+            );
+            assert_eq!(b.borrow().disk.mail.len(), 1);
+            wait_for(|| {
+                a.borrow()
+                    .resolve("bob@b")
+                    .is_ok_and(|agent| agent.session == session)
+            })
+            .await;
+            let mut c = a.borrow_mut();
+            let mut answer = c.disk.mail[0].message.clone();
+            answer.reply_to = Some(answer.id.clone());
+            answer.id = core::id();
+            std::mem::swap(&mut answer.from, &mut answer.to);
+            answer.dst = answer.src;
+            answer.src = session;
+            // A replacement session alone cannot reply to an old request.
+            let routes = c.links.get_mut("b").unwrap().routes.take().unwrap();
+            assert!(c.receive("b", answer.clone()).is_err());
+            c.links.get_mut("b").unwrap().routes = Some(core::ReplyRoutes::default());
+            assert!(c.receive("b", answer.clone()).is_err());
+            c.links.get_mut("b").unwrap().routes = Some(routes);
+            assert_eq!(c.receive("b", answer).unwrap(), Status::Submitted);
+            assert_eq!(c.disk.receipt(&c.disk.mail[0]), "answered");
+        })
+        .await;
 }
 
 #[tokio::test]

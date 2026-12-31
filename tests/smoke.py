@@ -1,6 +1,7 @@
 """Exercise packaged CLI, real Unix sockets, SQLite, stdio and a simulated SSH command."""
 import json
 import os
+import socket
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess as sp
@@ -121,6 +122,69 @@ exec "$TEST_BINARY" peer --stdio
             run(mac, "reply", msg["id"], "pong", token=alice)
             assert ask.communicate(timeout=10)[0].strip() == "pong"
         assert receipt(msg["id"]) == "answered"
+        # A fresh claimant cannot answer or receive a prior session's replies.
+        # Explicit recovery restores both directions, even across a reconnect.
+        def resume(host, name, key):
+            return run(host, "register", name, "--manual", "--resume-id", key)
+
+        def identity(host, name):
+            return next(row["id"] for row in json.loads(run(host, "--json", "identities"))
+                        if row["name"] == name and row["active"])
+
+        def rejected_reply(host, token, mid):
+            r = sp.run([binary, "reply", mid, "wrong"], env=dict(host, RELAY_SESSION=token),
+                       text=True, capture_output=True, timeout=5)
+            assert r.returncode != 0, r.stdout
+
+        alice_id, bob_id = identity(mac, "alice"), identity(linux, "bob")
+        reverse = json.loads(run(mac, "send", "bob", "from Mac", token=alice))["id"]
+        until(lambda: reverse in run(linux, "inbox", token=bob))
+        until(lambda: json.loads(run(mac, "inbox", "--sent", "--id", reverse,
+                                    token=alice))[0]["status"] == "submitted")
+        run(mac, "unregister", "alice")
+        until(lambda: "alice@mac" not in run(linux, "agents"))
+        fresh = run(mac, "register", "alice", "--manual")
+        until(lambda: "alice@mac" in run(linux, "agents"))
+        assert json.loads(run(mac, "inbox", token=fresh)) == []
+        rejected_reply(mac, fresh, check)
+        rejected_reply(linux, bob, reverse)
+        run(mac, "unregister", "alice")
+        alice = resume(mac, "alice", alice_id)
+        run(linux, "unregister", "bob")
+        bob = resume(linux, "bob", bob_id)
+        stop(remote)
+        until(lambda: "bob@linux" not in run(mac, "agents"))
+        remote = start(linux, "linux")
+        until(lambda: "bob@linux" in run(mac, "agents") and "alice@mac" in run(linux, "agents"))
+        recovered, = json.loads(run(mac, "inbox", token=alice))
+        assert recovered["id"] == check and recovered["recovered"]
+        run(mac, "reply", check, "after reload", token=alice)
+        run(linux, "reply", reverse, "after reload", token=bob)
+        until(lambda: receipt(check) == "answered")
+        until(lambda: json.loads(run(mac, "inbox", "--sent", "--id", reverse,
+                                    token=alice))[0]["receipt"] == "answered")
+        rejected_reply(mac, alice, check)
+        rejected_reply(linux, bob, reverse)
+        # A reply to a Mac send must wake the original Claude session over
+        # the same link, even when the Linux side uses a manual mailbox.
+        with socket.socket(socket.AF_UNIX) as sock:
+            path = root / "claude.sock"
+            sock.bind(str(path))
+            sock.listen()
+            sock.settimeout(8)
+            claude = dict(mac, CLAUDE_CODE_MESSAGING_SOCKET=str(path))
+            run(claude, "register", "reviewer")
+            until(lambda: "reviewer@mac" in run(linux, "agents"))
+            mid = json.loads(run(claude, "send", "bob", "review complete"))["id"]
+            until(lambda: mid in run(linux, "inbox", token=bob))
+            rid = json.loads(run(linux, "reply", mid, "thanks", token=bob))["id"]
+            with sock.accept()[0] as incoming:
+                incoming.settimeout(3)
+                prompt = json.load(incoming.makefile("rb"))["message"]["content"]
+            assert f"Peer reply {rid} from bob@linux" in prompt
+            assert f"In-Reply-To: {mid}" in prompt and "thanks" in prompt
+            until(lambda: receipt(rid) == "submitted")
+            run(claude, "unregister", "reviewer")
         stop(remote)
         until(lambda: "bob@linux" not in run(mac, "agents"))
         assert json.loads(run(mac, "doctor", "bob@linux"))["target"]["issue"] == "peer disconnected"
@@ -131,15 +195,15 @@ exec "$TEST_BINARY" peer --stdio
         assert json.loads(run(mac, "--json", "search", "PONG", "--with", "bob", token=alice))[0]["reply_to"] == msg["id"]
         start(linux, "linux")
         until(lambda: "bob@linux" in run(mac, "agents"))
-        assert receipt(check) == "received" and receipt(msg["id"]) == "answered"
-        assert "pong" in run(linux, "inbox", token=bob)
+        assert receipt(check) == receipt(msg["id"]) == "answered"
+        assert "pong" in run(linux, "history", token=bob)
         req = {"jsonrpc":"2.0","id":1,"method":"tools/call",
                "params":{"name":"relay_whoami","arguments":{}}}
         out = run(linux, "mcp", token=bob, data=json.dumps(req)+"\n")
         assert json.loads(out)["result"]["content"][0]["text"] == "bob@linux"
         req["params"] = {"name":"relay_inbox","arguments":{"sent":True,"id":check}}
         result = json.loads(run(linux, "mcp", token=bob, data=json.dumps(req)+"\n"))["result"]
-        assert json.loads(result["content"][0]["text"])[0]["receipt"] == "received"
+        assert json.loads(result["content"][0]["text"])[0]["receipt"] == "answered"
         second = run(linux, "register", "alice", "--manual")
         ambiguous = sp.run([binary, "send", "alice", "ambiguous"], text=True,
                            capture_output=True, timeout=5, env=dict(linux, RELAY_SESSION=bob))

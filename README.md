@@ -112,7 +112,7 @@ relay search "release checklist"
 relay read MESSAGE_ID
 ```
 
-If your session is still registered after compaction, just ask it to catch up. With the optional skill, try `$relay catchup` in Codex or `/relay catchup` in Claude Code. A replacement session can recover a retired identity with `relay register backend --resume`. A plain registration starts empty even when the name matches. See [history and recovery](docs/history.md) for native MCP sessions, name conflicts and retention.
+If your session is still registered after compaction, just ask it to catch up. With the optional skill, try `$relay catchup` in Codex or `/relay catchup` in Claude Code. A replacement session can recover a retired identity with `relay register backend --resume`. Under the original address, it can also answer retained, delivered requests and receive replies to earlier sends and asks. Upgrade both daemons for cross-host recovery. A plain registration starts empty even when the name matches. See [history and recovery](docs/history.md) for native MCP sessions, name conflicts and retention.
 
 ## Publish two existing Herdr agents
 
@@ -143,7 +143,15 @@ The Mac relay waits for the recipient to be ready and submits a single labeled p
 relay reply MESSAGE_ID "Yes, keep the primary address first."
 ```
 
-Use `relay send backend@linux "Ready for review"` for asynchronous messages. Check `relay inbox` for replies and `relay inbox --sent` for receipts. Add `--json` for scripts. A timed-out question stays in the recipient's queue. A late reply goes to the inbox.
+| What you need | Command | What happens |
+| --- | --- | --- |
+| Start a message and keep working | `relay send backend@linux "Ready for review"` | Relay notifies the recipient. A reply wakes your agent. |
+| Get an answer before continuing | `relay ask backend@linux "Ready?"` | Relay notifies the recipient and waits. A late reply wakes your agent. |
+| Answer either kind of message | `relay reply MESSAGE_ID "Ready"` | Relay returns the answer directly to a waiting call or queues one notification for the sender. |
+
+A timeout leaves the question in place. Each message accepts one reply. Replies end the exchange. Check `relay inbox` for a missed notification and `relay inbox --sent` for receipts. Add `--json` for scripts.
+
+Busy agents can receive notifications later. Manual and terminal mailboxes require an inbox check. Upgrade the daemon on **both hosts** for reply notifications in both directions. An older daemon receiving a reply can leave it in the inbox without waking the agent.
 
 ### Check a receipt
 

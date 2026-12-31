@@ -93,6 +93,12 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                 assert call(p, "whoami") == "review@fixture"
                 call(p, "whoami", alice, fail=True)
                 old_mid = json.loads(call(p,"send",address="bob",body="before restart"))["id"]
+                for _ in range(120):
+                    sent, = json.loads(call(p,"inbox",id=old_mid,sent=True))
+                    if sent["status"] == "submitted":
+                        break
+                    time.sleep(.05)
+                assert sent["status"] == "submitted"
                 call(p,"read",id=mid,fail=True)
                 path.unlink()
                 call(p, "whoami", fail=True)
@@ -105,7 +111,21 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                 if "review@fixture" not in sp.check_output([binary,"agents"],env=env,text=True):
                     break
                 time.sleep(.05)
-            sp.check_call([binary,"--native","register","review","--resume"],env=current)
+            saved, = [r for r in json.loads(sp.check_output([binary,"--json","identities"],env=current))
+                      if r["name"] == "review"]
+            assert saved["adapter"] == "claude" and saved["last_message_id"] == old_mid
+            registration = sp.run([binary,"--native","register","review","--resume-id",saved["id"]],
+                                  env=current, text=True, capture_output=True, check=True)
+            assert "relay --native whoami" in registration.stderr
+            for args in (["whoami"], ["inbox"], ["inbox", "--sent"]):
+                clean = {k:v for k,v in current.items() if k != "HERDR_PANE_ID"}
+                expected = sp.check_output([binary, *args], env=clean)
+                for key in ("HERDR_PANE_ID", "RELAY_SESSION"):
+                    mixed = dict(clean, **{key:"unused-fixture-value"})
+                    wrong = sp.run([binary, *args], env=mixed, capture_output=True, text=True)
+                    assert wrong.returncode and key in wrong.stderr and "--native" in wrong.stderr
+                    assert "unused-fixture-value" not in wrong.stderr
+                    assert sp.check_output([binary, "--native", *args], env=mixed) == expected
             with client(CLAUDE_CODE_MESSAGING_SOCKET=str(path)) as p:
                 assert call(p,"whoami") == "review@fixture"
                 assert json.loads(call(p,"read",id=old_mid))["body"] == "before restart"
@@ -114,6 +134,16 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                 assert json.loads(sp.check_output([binary,"--native","read",old_mid],env=current))["body"] == "before restart"
                 assert json.loads(call(p,"inbox")) == []
                 call(p,"reply",id=old_mid,body="old session",fail=True)
+                with client() as other:
+                    reply = json.loads(call(other,"reply",bob,id=old_mid,body="late answer"))
+                sock.settimeout(8)
+                with sock.accept()[0] as incoming:
+                    incoming.settimeout(3)
+                    prompt = json.load(incoming.makefile("rb"))["message"]["content"]
+                assert reply["id"] in prompt and f"In-Reply-To: {old_mid}" in prompt
+                assert "late answer" in prompt
+                sent, = json.loads(call(p,"inbox",id=old_mid,sent=True))
+                assert sent["recovered"] and sent["receipt"] == "answered"
         print("MCP per-call identity, mailbox isolation, replies, missing and conflicting contexts passed")
     finally:
         daemon.terminate()

@@ -25,22 +25,22 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "relay_send",
-        "Send a message to a unique name or name@host",
+        "Start a new message without waiting. Notify the agent at name or name@host. A later reply wakes you. To answer an incoming message use relay_reply.",
         &["address", "body"],
     ),
     (
         "relay_ask",
-        "Ask a unique name or name@host and wait up to two minutes",
+        "Start a question when you need the answer now. Notify the agent at name or name@host and wait up to two minutes. A late reply wakes you.",
         &["address", "body"],
     ),
     (
         "relay_reply",
-        "Reply to a received peer message ID",
+        "Answer a verified incoming send or ask once by message ID. Relay returns the answer to a waiting ask or wakes the sender. Never reply to a reply.",
         &["id", "body"],
     ),
     (
         "relay_inbox",
-        "List messages, fetch one incoming id with a receipt, or inspect sent receipts",
+        "Verify a notification by incoming ID and record receipt. Omit ID to list messages, including unanswered requests after explicit recovery. Use sent=true to check delivery. No polling needed for live agents.",
         &[],
     ),
     (
@@ -184,11 +184,14 @@ fn prompt(params: &Value) -> Result<Value> {
         "register" => {
             "Publish only this session to paired hosts. Confirm the returned address with relay_whoami."
         }
-        "send" | "ask" => {
-            "Check relay_whoami first. If unregistered or ambiguous, stop. Send once, preserving the literal body. Report the receipt or answer. A timeout does not cancel a question."
+        "send" => {
+            "Check relay_whoami first. If unregistered or ambiguous, stop. Send once with the literal body. Report the receipt and any warning. Do not wait or poll for a reply."
+        }
+        "ask" => {
+            "Check relay_whoami first. If unregistered or ambiguous, stop. Ask once with the literal body. Report the answer or timeout. A late reply still notifies the agent."
         }
         "reply" => {
-            "First check relay_whoami and relay_inbox for this ID. Require one incoming message addressed to this caller. Reply once with the literal body."
+            "First check relay_whoami and relay_inbox for this ID. Require one incoming message addressed to this caller with reply_to null. Reply once with the literal body. Relay handles notification. Do not send a second message."
         }
         "inbox" => "Show the requested messages or receipts. Do not reply automatically.",
         "history" | "search" => {

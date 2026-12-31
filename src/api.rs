@@ -52,14 +52,18 @@ pub enum Action {
     /// Detect and publish this Herdr, Claude Code, Codex or terminal session.
     #[command(after_help = "Examples
   relay register reviewer          Start a fresh identity, even for a reused name
-  relay register reviewer --resume Recover saved history as the local owner
+  relay register reviewer --resume Recover saved history and unanswered requests
+  relay --native register reviewer --resume-id UUID
+  relay --native whoami           Check a native registration inside Herdr
   relay register                   Use the Herdr workspace name
   relay register reviewer --pane w1:p2
   relay whoami                     Check the active identity
   relay status reviewer            Check the selected adapter
 
 Automatic detection
-  Herdr pane first, then a Claude inbox or Codex thread, then a terminal mailbox.
+  A manual RELAY_SESSION selects a mailbox for messaging. Otherwise Relay uses
+  a Herdr pane, then a Claude inbox or Codex thread, then a terminal mailbox.
+  Use --native on each command for the same Claude or Codex identity as MCP.
   Registration publishes the name to paired hosts. Use relay unregister NAME
   to remove it. A Codex thread stays registered after closing its terminal.")]
     // Older daemons must reject resume requests rather than ignore their flags.
@@ -106,16 +110,16 @@ Automatic detection
     Whoami,
     /// Look up a published agent by unique name or name@host.
     Status { address: String },
-    /// Send to a unique name or name@host without waiting for a reply.
+    /// Notify an agent without waiting. A reply wakes your agent.
     Send { address: String, body: String },
-    /// Ask a unique name or name@host and wait for a correlated answer.
+    /// Notify an agent and wait for the answer. A late reply wakes your agent.
     Ask {
         address: String,
         body: String,
         #[arg(long, default_value = "2m")]
         timeout: String,
     },
-    /// Answer a received message by ID.
+    /// Answer a send or ask once by ID. Relay returns it to the waiting call or wakes the sender.
     Reply { id: String, body: String },
     /// Read received messages, or outbound receipts with --sent.
     Inbox {
@@ -195,7 +199,11 @@ async fn caller(s: &Shared, who: &Caller) -> Result<Agent> {
                 .is_some_and(|session| session.matches(r)),
         })
         .cloned()
-        .context("unregistered caller, run relay register NAME in the intended session")?;
+        .context(match (&who.token, &who.pane) {
+            (Some(_), _) => "unregistered caller. RELAY_SESSION selected a manual mailbox. For Claude or Codex, check relay --native whoami and use --native on each command.",
+            (_, Some(_)) => "unregistered caller. HERDR_PANE_ID selected a Herdr pane. For Claude or Codex, check relay --native whoami and use --native on each command.",
+            _ => "unregistered caller, run relay register NAME in the intended session",
+        })?;
     if reg.agent.adapter == "herdr" {
         herdr::verify(&reg).await?;
     }
@@ -243,7 +251,12 @@ fn pair(s: &Shared, host: String, node: Option<String>, key: String) -> Result<(
     })
 }
 
-pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> {
+async fn dispatch(
+    s: &Shared,
+    who: Caller,
+    action: Action,
+    waiting: &mut Option<WaitingAsk>,
+) -> Result<Value> {
     use Action::*;
     let host = s.borrow().disk.host.clone();
     match action {
@@ -341,7 +354,10 @@ pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> 
                 "route saved; check relay peers for connection status"
             ))
         }
-        Identities => Ok(s.borrow().disk.identities.list()),
+        Identities => {
+            let c = s.borrow();
+            Ok(c.disk.identities.list(&c.disk.host, &c.disk.mail))
+        }
         History { filters, grep } => {
             let a = caller(s, &who).await?;
             s.borrow().disk.history(&a, filters, grep)
@@ -441,11 +457,8 @@ pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> 
                 .enumerate()
                 .filter_map(|(i, r)| {
                     let m = &r.message;
-                    let owned = if sent {
-                        m.sender() == host && m.src == a.session
-                    } else {
-                        m.recipient() == host && m.dst == a.session
-                    };
+                    let owned = c.disk.owns_endpoint(&a, r, sent)
+                        && (sent || m.dst == a.session || c.disk.answer(m).is_none());
                     (owned && id.as_ref().is_none_or(|id| id == &m.id)).then_some(i)
                 })
                 .collect();
@@ -468,93 +481,133 @@ pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> 
                     let m = &r.message;
                     let receipt = c.disk.receipt(r);
                     json!({"id":m.id,"from":m.from,"to":m.to,"body":m.body,"reply_to":m.reply_to,
-                       "asked":m.asked,"created":m.created,"status":r.status,"receipt":receipt})
+                       "asked":m.asked,"created":m.created,"status":r.status,"receipt":receipt,
+                       "recovered":m.endpoint(sent).1 != a.session})
                 })
                 .collect::<Vec<_>>();
             Ok(json!(msgs))
         }
-        Send { address, body } => {
-            submit(s, &caller(s, &who).await?, &address, body, None, None).await
-        }
+        Send { address, body } => submit(s, &caller(s, &who).await?, &address, body, None),
         Ask {
             address,
             body,
             timeout,
         } => {
-            submit(
-                s,
-                &caller(s, &who).await?,
-                &address,
-                body,
-                Some(duration(&timeout)?),
-                None,
-            )
-            .await
+            let agent = caller(s, &who).await?;
+            let limit = duration(&timeout)?;
+            let full = s.borrow().qualify(&address)?;
+            let question = s.borrow_mut().send(&agent, &full, body, true, None)?;
+            s.borrow_mut()
+                .waiting_asks
+                .insert(question.id.clone(), question.src.clone());
+            let ask = waiting.insert(WaitingAsk {
+                s: s.clone(),
+                question,
+            });
+            ask.wait(limit).await
         }
         Reply { id, body } => {
             let agent = caller(s, &who).await?;
             let old = {
                 let c = s.borrow();
-                let mut matches = c.disk.mail.iter().filter(|m| {
-                    m.message.dst == agent.session
-                        && m.message.recipient() == host
-                        && m.message.id == id
-                });
+                let mut matches = c
+                    .disk
+                    .mail
+                    .iter()
+                    .filter(|m| m.message.id == id && c.disk.owns_endpoint(&agent, m, false));
                 let old = matches.next().context("no such received message")?;
                 ensure!(matches.next().is_none(), "ambiguous message ID");
-                ensure!(
-                    !matches!(
-                        old.status,
-                        crate::core::Status::Expired | crate::core::Status::Rejected
-                    ),
-                    "message no longer eligible"
-                );
-                old.message.clone()
+                old.clone()
             };
-            submit(s, &agent, &old.from, body, None, Some(&old)).await
+            submit(s, &agent, &old.message.from, body, Some(&old))
         }
     }
 }
 
-async fn submit(
+fn submit(
     s: &Shared,
     a: &Agent,
     address: &str,
     body: String,
-    wait: Option<Duration>,
-    reply: Option<&Message>,
+    reply: Option<&Mail>,
 ) -> Result<Value> {
-    let full = s.borrow().qualify(address)?;
-    let m = s.borrow_mut().send(a, &full, body, wait.is_some(), reply)?;
-    let Some(limit) = wait else {
-        let status = s.borrow().disk.mail.last().unwrap().status;
-        return Ok(json!({"id":m.id,"status":status}));
-    };
-    timeout(limit, async {
-        loop {
-            {
-                let c = s.borrow();
-                if let Some(answer) = c.disk.answer(&m) {
-                    return Ok(json!(answer.body));
+    let mut c = s.borrow_mut();
+    let full = c.qualify(address)?;
+    let dest = c.resolve(&full)?;
+    let m = c.send(a, &full, body, false, reply)?;
+    let status = c.disk.mail.last().unwrap().status;
+    let mut result = json!({"id":m.id,"status":status});
+    if dest.inbox_only() {
+        result["warning"] = json!("Inbox only. This mailbox has no agent to wake.");
+    } else if dest.adapter == "codex" && dest.state == "unloaded" {
+        result["warning"] = json!("Codex thread unloaded. Notification may be delayed.");
+    }
+    Ok(result)
+}
+
+// Hold off the adapter until the API response is written. On timeout,
+// disconnect or cancellation, dropping the guard leaves the reply queued.
+struct WaitingAsk {
+    s: Shared,
+    question: Message,
+}
+
+impl Drop for WaitingAsk {
+    fn drop(&mut self) {
+        self.s.borrow_mut().waiting_asks.remove(&self.question.id);
+    }
+}
+
+impl WaitingAsk {
+    async fn wait(&self, limit: Duration) -> Result<Value> {
+        let s = &self.s;
+        let m = &self.question;
+        timeout(limit, async {
+            loop {
+                {
+                    let c = s.borrow();
+                    ensure!(
+                        c.resolve(&m.from).is_ok_and(|a| a.session == m.src),
+                        "ask registration changed"
+                    );
+                    if let Some(answer) = c.disk.answer(m) {
+                        return Ok(json!(answer.body));
+                    }
+                    let entry = c
+                        .disk
+                        .mail
+                        .iter()
+                        .find(|r| &r.message == m)
+                        .context("message expired")?;
+                    if matches!(
+                        entry.status,
+                        Status::Rejected | Status::Uncertain | Status::Expired
+                    ) {
+                        bail!("{}: {:?}", m.id, entry.status)
+                    }
                 }
-                let entry = c
-                    .disk
-                    .mail
-                    .iter()
-                    .find(|r| r.message == m)
-                    .context("message expired")?;
-                if matches!(
-                    entry.status,
-                    Status::Rejected | Status::Uncertain | Status::Expired
-                ) {
-                    bail!("{}: {:?}", m.id, entry.status)
-                }
+                sleep(Duration::from_millis(100)).await
             }
-            sleep(Duration::from_millis(100)).await
-        }
-    })
-    .await
-    .with_context(|| format!("{} timed out; late replies go to relay inbox", m.id))?
+        })
+        .await
+        .with_context(|| {
+            format!(
+                "{} timed out. Late replies still notify agents and appear in relay inbox.",
+                m.id
+            )
+        })?
+    }
+
+    fn delivered(&self) -> Result<()> {
+        self.s.borrow_mut().edit(|d| {
+            if let Some(row) = d.mail.iter_mut().find(|r| r.answers(&self.question))
+                && row.status == Status::Queued
+            {
+                row.status = Status::Submitted;
+            }
+            Ok(())
+        })
+    }
 }
 
 pub async fn serve(
@@ -565,10 +618,17 @@ pub async fn serve(
     let mut r = BufReader::new(r);
     let (caller, action): (Caller, Action) =
         timeout(Duration::from_secs(10), link::read(&mut r, link::MAX_FRAME)).await??;
-    let result = dispatch(&s, caller, action)
+    let mut waiting = None;
+    let result = dispatch(&s, caller, action, &mut waiting)
         .await
         .map_err(|e| format!("{e:#}"));
-    link::write(&mut w, &result, MAX_RESPONSE).await
+    link::write(&mut w, &result, MAX_RESPONSE).await?;
+    if result.is_ok()
+        && let Some(ask) = waiting
+    {
+        ask.delivered()?;
+    }
+    Ok(())
 }
 
 pub async fn request(dir: &Path, action: Action) -> Result<Value> {

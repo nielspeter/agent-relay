@@ -54,7 +54,7 @@ The Mac agent answers using the ID from the prompt.
 relay reply MESSAGE_ID "Yes, both checks passed."
 ```
 
-The answer returns to the waiting command. A late reply goes to `relay inbox`. Replies use the stored sender and session ID, so no hostname lookup is needed. A reply does not type a second prompt into the original pane.
+Use `send` to continue immediately and `ask` to wait. Answer either with `reply` and the incoming message ID. Relay routes the answer to the original session. A waiting command receives the answer directly. A reply to `send` or a late answer to `ask` triggers one notification for the original agent. No extra send is needed.
 
 ## What happens if names collide?
 

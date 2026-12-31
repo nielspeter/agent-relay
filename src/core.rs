@@ -14,7 +14,7 @@ pub type Shared = Rc<RefCell<Core>>;
 pub type Directory = BTreeMap<String, Agent>;
 pub const TTL: u64 = 86400;
 pub const RETENTION: u64 = 7 * TTL;
-const CAP: usize = 1024;
+pub const CAP: usize = 1024;
 const MAX_PENDING: usize = 64;
 
 pub fn random() -> String {
@@ -124,6 +124,13 @@ impl Message {
     pub fn recipient(&self) -> &str {
         self.to.split_once('@').map(|x| x.1).unwrap_or("")
     }
+    pub fn endpoint(&self, sent: bool) -> (&str, &str) {
+        if sent {
+            (&self.from, &self.src)
+        } else {
+            (&self.to, &self.dst)
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Mail {
@@ -131,6 +138,37 @@ pub struct Mail {
     pub status: Status,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fetched: bool,
+    // Pin an accepted recovered answer to its original pair locally. Never
+    // change the live endpoints on the wire or trust a peer-supplied override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_sessions: Option<(String, String)>,
+}
+
+impl Mail {
+    pub fn answers(&self, question: &Message) -> bool {
+        let m = &self.message;
+        m.reply_to.as_ref() == Some(&question.id)
+            && m.from == question.to
+            && m.to == question.from
+            && match &self.original_sessions {
+                Some((src, dst)) => src == &question.src && dst == &question.dst,
+                None => m.src == question.dst && m.dst == question.src,
+            }
+    }
+
+    pub fn recoverable(&self) -> bool {
+        self.message.reply_to.is_none()
+            && self.status == Status::Submitted
+            && now().saturating_sub(self.message.created) < RETENTION
+    }
+}
+
+// Sent only to the peer that already participated in each exchange.
+// Keys are original message IDs. Values are current delivery sessions.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReplyRoutes {
+    pub sent: BTreeMap<String, String>,
+    pub received: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -195,7 +233,12 @@ impl Disk {
             }
         }
     }
-    pub fn insert(&mut self, msg: Message, status: Status) -> Result<()> {
+    fn insert(
+        &mut self,
+        msg: Message,
+        status: Status,
+        original_sessions: Option<(String, String)>,
+    ) -> Result<()> {
         self.expire();
         let other = if msg.sender() == self.host {
             msg.recipient()
@@ -219,17 +262,15 @@ impl Disk {
             message: msg,
             status,
             fetched: false,
+            original_sessions,
         });
         Ok(())
     }
     pub fn answer(&self, question: &Message) -> Option<&Message> {
-        self.mail.iter().map(|m| &m.message).find(|m| {
-            m.reply_to.as_ref() == Some(&question.id)
-                && m.src == question.dst
-                && m.dst == question.src
-                && m.from == question.to
-                && m.to == question.from
-        })
+        self.mail
+            .iter()
+            .find(|m| m.answers(question))
+            .map(|m| &m.message)
     }
 }
 
@@ -237,6 +278,7 @@ pub struct Link {
     pub tag: String,
     pub transport: String,
     pub agents: Directory,
+    pub routes: Option<ReplyRoutes>,
     pub ready: bool,
     pub cancel: tokio::sync::oneshot::Sender<()>,
 }
@@ -248,6 +290,9 @@ pub struct Candidate {
 }
 pub struct Core {
     pub disk: Disk,
+    // Only live local API calls can consume replies instead of the adapter.
+    // After a restart every queued reply is eligible for prompt delivery.
+    pub waiting_asks: BTreeMap<String, String>,
     store: Store,
     pub links: BTreeMap<String, Link>,
     pub candidates: BTreeMap<String, Candidate>,
@@ -290,6 +335,7 @@ impl Core {
         Ok(Rc::new(RefCell::new(Self {
             store,
             disk,
+            waiting_asks: BTreeMap::new(),
             links: BTreeMap::new(),
             candidates: BTreeMap::new(),
             tailscale_error: None,
@@ -346,13 +392,57 @@ impl Core {
         };
         agent.cloned().context("agent offline or unpublished")
     }
+    // A replacement may participate only after explicit recovery on its
+    // own host. Require the original address as well as that host's evidence.
+    fn reply_sessions(
+        &self,
+        old: &Mail,
+        responder: &Agent,
+        requester: &Agent,
+    ) -> Result<Option<(String, String)>> {
+        let q = &old.message;
+        ensure!(q.reply_to.is_none(), "cannot reply to a reply");
+        ensure!(
+            now().saturating_sub(q.created) < RETENTION
+                && !matches!(old.status, Status::Expired | Status::Rejected),
+            "message no longer eligible"
+        );
+        ensure!(self.disk.answer(q).is_none(), "already answered");
+        if responder.session == q.dst && requester.session == q.src {
+            return Ok(None);
+        }
+        for (agent, sent) in [(responder, false), (requester, true)] {
+            let (address, session) = q.endpoint(sent);
+            let (name, host) = address.split_once('@').context("missing host")?;
+            ensure!(name == agent.name, "reply address changed");
+            if host == self.disk.host {
+                ensure!(
+                    self.disk.owns_endpoint(agent, old, sent),
+                    "reply session mismatch"
+                );
+            } else {
+                let routes = self
+                    .links
+                    .get(host)
+                    .and_then(|l| l.routes.as_ref())
+                    .context("peer does not support recovered replies")?;
+                let map = if sent { &routes.sent } else { &routes.received };
+                ensure!(
+                    session == agent.session || map.get(&q.id) == Some(&agent.session),
+                    "reply session mismatch. The peer must resume the original identity"
+                );
+            }
+        }
+        Ok(Some((q.src.clone(), q.dst.clone())))
+    }
+
     pub fn send(
         &mut self,
         src: &Agent,
         address: &str,
         body: String,
         asked: bool,
-        reply: Option<&Message>,
+        reply: Option<&Mail>,
     ) -> Result<Message> {
         validate_body(&body)?;
         let dest = self.resolve(address)?;
@@ -361,16 +451,15 @@ impl Core {
             "sender changed"
         );
         ensure!(src.session != dest.session, "cannot send to yourself");
-        if let Some(old) = reply {
+        let original_sessions = if let Some(old) = reply {
             ensure!(
-                old.dst == src.session
-                    && old.src == dest.session
-                    && old.from == address
-                    && old.reply_to.is_none(),
-                "reply session mismatch"
+                old.message.from == address && old.message.recipient() == self.disk.host,
+                "reply address mismatch"
             );
-            ensure!(self.disk.answer(old).is_none(), "already answered");
-        }
+            self.reply_sessions(old, src, &dest)?
+        } else {
+            None
+        };
         let m = Message {
             id: id(),
             from: format!("{}@{}", src.name, self.disk.host),
@@ -379,17 +468,17 @@ impl Core {
             dst: dest.session.clone(),
             body,
             asked,
-            reply_to: reply.map(|v| v.id.clone()),
+            reply_to: reply.map(|v| v.message.id.clone()),
             created: now(),
         };
         let state = if m.recipient() != self.disk.host {
             Status::Pending
-        } else if reply.is_some() || dest.inbox_only() {
+        } else if dest.inbox_only() {
             Status::Submitted
         } else {
             Status::Queued
         };
-        self.edit(|d| d.insert(m.clone(), state))?;
+        self.edit(|d| d.insert(m.clone(), state, original_sessions))?;
         Ok(m)
     }
     pub fn receive(&mut self, host: &str, m: Message) -> Result<Status> {
@@ -411,35 +500,31 @@ impl Core {
             m.created <= now() + 120 && now().saturating_sub(m.created) < TTL,
             "stale message"
         );
-        ensure!(self.resolve(&m.from)?.session == m.src, "unknown sender");
+        let source = self.resolve(&m.from)?;
+        ensure!(source.session == m.src, "unknown sender");
         let target = self.resolve(&m.to)?;
         ensure!(target.session == m.dst, "recipient replaced");
-        if let Some(rid) = &m.reply_to {
-            ensure!(uid(rid), "invalid reply id");
+        let original_sessions = if let Some(rid) = &m.reply_to {
+            ensure!(uid(rid) && !m.asked, "invalid reply");
             let original = self
                 .disk
                 .mail
                 .iter()
-                .map(|r| &r.message)
-                .find(|q| {
-                    q.id == *rid
-                        && q.src == m.dst
-                        && q.dst == m.src
-                        && q.from == m.to
-                        && q.to == m.from
-                        && q.reply_to.is_none()
+                .find(|row| {
+                    let q = &row.message;
+                    q.id == *rid && q.from == m.to && q.to == m.from
                 })
                 .context("unknown question")?;
-            if self.disk.answer(original).is_some() || m.asked {
-                bail!("unexpected answer")
-            }
-        }
-        let status = if m.reply_to.is_some() || target.inbox_only() {
+            self.reply_sessions(original, &source, &target)?
+        } else {
+            None
+        };
+        let status = if target.inbox_only() {
             Status::Submitted
         } else {
             Status::Queued
         };
-        self.edit(|d| d.insert(m, status))?;
+        self.edit(|d| d.insert(m, status, original_sessions))?;
         Ok(status)
     }
 }
