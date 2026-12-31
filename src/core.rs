@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io::Read,
     path::Path,
     rc::Rc,
@@ -292,7 +292,7 @@ pub struct Core {
     pub disk: Disk,
     // Only live local API calls can consume replies instead of the adapter.
     // After a restart every queued reply is eligible for prompt delivery.
-    pub waiting_asks: BTreeSet<String>,
+    pub waiting_asks: BTreeMap<String, String>,
     store: Store,
     pub links: BTreeMap<String, Link>,
     pub candidates: BTreeMap<String, Candidate>,
@@ -335,7 +335,7 @@ impl Core {
         Ok(Rc::new(RefCell::new(Self {
             store,
             disk,
-            waiting_asks: BTreeSet::new(),
+            waiting_asks: BTreeMap::new(),
             links: BTreeMap::new(),
             candidates: BTreeMap::new(),
             tailscale_error: None,

@@ -497,7 +497,9 @@ async fn dispatch(
             let limit = duration(&timeout)?;
             let full = s.borrow().qualify(&address)?;
             let question = s.borrow_mut().send(&agent, &full, body, true, None)?;
-            s.borrow_mut().waiting_asks.insert(question.id.clone());
+            s.borrow_mut()
+                .waiting_asks
+                .insert(question.id.clone(), question.src.clone());
             let ask = waiting.insert(WaitingAsk {
                 s: s.clone(),
                 question,
@@ -564,6 +566,10 @@ impl WaitingAsk {
             loop {
                 {
                     let c = s.borrow();
+                    ensure!(
+                        c.resolve(&m.from).is_ok_and(|a| a.session == m.src),
+                        "ask registration changed"
+                    );
                     if let Some(answer) = c.disk.answer(m) {
                         return Ok(json!(answer.body));
                     }

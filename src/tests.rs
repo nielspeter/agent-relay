@@ -527,6 +527,70 @@ async fn simulated_herdr_readiness_failure_and_replacement() {
 }
 
 #[tokio::test]
+async fn a_retired_ask_cannot_consume_the_replacements_answer() {
+    let tmp = tempdir().unwrap();
+    let s = node(tmp.path(), "home");
+    let alice = reg(&s, "alice").await;
+    let bob = reg(&s, "bob").await;
+    let request = call(
+        &s,
+        &alice,
+        Action::Ask {
+            address: "bob".into(),
+            body: "before restart".into(),
+            timeout: "5s".into(),
+        },
+    );
+    tokio::pin!(request);
+    // Keep the API connection open but pause its poll loop during recovery.
+    tokio::select! {
+        result = &mut request => panic!("ask completed too early: {result:?}"),
+        _ = wait_for(|| !s.borrow().waiting_asks.is_empty()) => {}
+    }
+    call(
+        &s,
+        "",
+        Action::Unregister {
+            name: "alice".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let new = call(
+        &s,
+        "",
+        Action::Register {
+            name: Some("alice".into()),
+            resume: true,
+            resume_id: None,
+            manual: true,
+            pane: None,
+        },
+    )
+    .await
+    .unwrap();
+    answer(&s, &bob, "after restart").await;
+    assert!(
+        request
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("registration changed")
+    );
+    let rows = call(
+        &s,
+        new.as_str().unwrap(),
+        Action::Inbox {
+            sent: false,
+            id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows[0]["body"], "after restart");
+}
+
+#[tokio::test]
 async fn recovered_replies_require_both_hosts_and_the_original_peer() {
     LocalSet::new()
         .run_until(async {

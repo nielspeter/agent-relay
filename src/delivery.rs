@@ -37,11 +37,11 @@ pub fn next(s: &Shared, r: &Registration) -> Option<Message> {
             m.status == Status::Queued
                 && m.message.recipient() == c.disk.host
                 && m.message.dst == r.agent.session
-                && !m
-                    .message
+                && m.message
                     .reply_to
                     .as_ref()
-                    .is_some_and(|id| c.waiting_asks.contains(id))
+                    .and_then(|id| c.waiting_asks.get(id))
+                    != Some(&r.agent.session)
         })
         .map(|m| m.message.clone())
 }
