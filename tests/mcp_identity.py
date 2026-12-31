@@ -111,7 +111,21 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                 if "review@fixture" not in sp.check_output([binary,"agents"],env=env,text=True):
                     break
                 time.sleep(.05)
-            sp.check_call([binary,"--native","register","review","--resume"],env=current)
+            saved, = [r for r in json.loads(sp.check_output([binary,"--json","identities"],env=current))
+                      if r["name"] == "review"]
+            assert saved["adapter"] == "claude" and saved["last_message_id"] == old_mid
+            registration = sp.run([binary,"--native","register","review","--resume-id",saved["id"]],
+                                  env=current, text=True, capture_output=True, check=True)
+            assert "relay --native whoami" in registration.stderr
+            for args in (["whoami"], ["inbox"], ["inbox", "--sent"]):
+                clean = {k:v for k,v in current.items() if k != "HERDR_PANE_ID"}
+                expected = sp.check_output([binary, *args], env=clean)
+                for key in ("HERDR_PANE_ID", "RELAY_SESSION"):
+                    mixed = dict(clean, **{key:"unused-fixture-value"})
+                    wrong = sp.run([binary, *args], env=mixed, capture_output=True, text=True)
+                    assert wrong.returncode and key in wrong.stderr and "--native" in wrong.stderr
+                    assert "unused-fixture-value" not in wrong.stderr
+                    assert sp.check_output([binary, "--native", *args], env=mixed) == expected
             with client(CLAUDE_CODE_MESSAGING_SOCKET=str(path)) as p:
                 assert call(p,"whoami") == "review@fixture"
                 assert json.loads(call(p,"read",id=old_mid))["body"] == "before restart"

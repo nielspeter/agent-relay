@@ -42,6 +42,18 @@ When you ask backend to send “ready” to reviewer, the tool arguments are `{"
 
 Do not put a fixed pane, thread, socket or mailbox token in a global configuration. MCP ignores inherited Herdr pane IDs. A native MCP registration uses the Codex or Claude adapter even inside Herdr. The equivalent CLI commands in the agent's own shell are `relay --native whoami`, `relay --native inbox` and `relay --native send reviewer ready`. A previous CLI registration for a Herdr pane remains separate. Continue using that pane's ordinary CLI or choose a fresh name for the native session. No automatic transfer of registrations or message history takes place.
 
+### When the shell and MCP disagree
+
+The `--native` flag applies to one command. After a native registration or recovery, use it for every session command from the same Claude or Codex shell.
+
+```sh
+relay --native whoami
+relay --native inbox
+relay --native inbox --sent
+```
+
+A plain CLI command can select a manual mailbox through `RELAY_SESSION` or a Herdr pane through `HERDR_PANE_ID`. If that selection has no registration, the error names the variable. Compare `relay --native whoami` with MCP `relay_whoami` before sending or registering again. Never share a mailbox token or socket path to diagnose a mismatch.
+
 If discovery works but identity fails, check `relay_whoami` from the client. A missing native identity requires a supported client context. An unregistered identity needs explicit publication. Existing manual callers with only their private `RELAY_SESSION` can still use the messaging tools. Registration, pairing and removal of other sessions are unavailable through MCP.
 
 ## Relay shortcuts

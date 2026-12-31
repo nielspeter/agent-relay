@@ -349,6 +349,7 @@ async fn main() -> Result<()> {
                         std::io::stdin().read_line(key)?;
                         *key = key.trim().to_owned();
                     }
+                    let registering = matches!(cmd, Action::Register { .. });
                     let result = if cli.native {
                         let who = api::Caller {
                             session: Some(session::Session::native()?),
@@ -358,6 +359,9 @@ async fn main() -> Result<()> {
                     } else {
                         api::request(&home()?, cmd).await?
                     };
+                    if cli.native && registering {
+                        eprintln!("Native registration. Use relay --native whoami and relay --native inbox in this shell. MCP selects the native session automatically.");
+                    }
                     render(result, cli.json);
                     Ok(())
                 }

@@ -52,14 +52,18 @@ pub enum Action {
     /// Detect and publish this Herdr, Claude Code, Codex or terminal session.
     #[command(after_help = "Examples
   relay register reviewer          Start a fresh identity, even for a reused name
-  relay register reviewer --resume Recover saved history as the local owner
+  relay register reviewer --resume Recover saved history and unanswered requests
+  relay --native register reviewer --resume-id UUID
+  relay --native whoami           Check a native registration inside Herdr
   relay register                   Use the Herdr workspace name
   relay register reviewer --pane w1:p2
   relay whoami                     Check the active identity
   relay status reviewer            Check the selected adapter
 
 Automatic detection
-  Herdr pane first, then a Claude inbox or Codex thread, then a terminal mailbox.
+  A manual RELAY_SESSION selects a mailbox for messaging. Otherwise Relay uses
+  a Herdr pane, then a Claude inbox or Codex thread, then a terminal mailbox.
+  Use --native on each command for the same Claude or Codex identity as MCP.
   Registration publishes the name to paired hosts. Use relay unregister NAME
   to remove it. A Codex thread stays registered after closing its terminal.")]
     // Older daemons must reject resume requests rather than ignore their flags.
@@ -195,7 +199,11 @@ async fn caller(s: &Shared, who: &Caller) -> Result<Agent> {
                 .is_some_and(|session| session.matches(r)),
         })
         .cloned()
-        .context("unregistered caller, run relay register NAME in the intended session")?;
+        .context(match (&who.token, &who.pane) {
+            (Some(_), _) => "unregistered caller. RELAY_SESSION selected a manual mailbox. For Claude or Codex, check relay --native whoami and use --native on each command.",
+            (_, Some(_)) => "unregistered caller. HERDR_PANE_ID selected a Herdr pane. For Claude or Codex, check relay --native whoami and use --native on each command.",
+            _ => "unregistered caller, run relay register NAME in the intended session",
+        })?;
     if reg.agent.adapter == "herdr" {
         herdr::verify(&reg).await?;
     }
