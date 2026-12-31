@@ -151,6 +151,16 @@ Use `send` for a new message when you can continue working. Use `ask` when you n
 
 A reply notice includes `In-Reply-To`. Match it to `reply_to` in the incoming inbox row. The notice has its own `Message-ID`, which you use for the inbox lookup. A timeout does not retract the question. Check `relay inbox` if a notification is missing, especially when the receiving daemon predates reply notifications. Manual and terminal mailboxes only receive inbox entries.
 
+### Delayed notifications
+
+Relay waits for an active Codex thread to become idle before starting a new turn. Reading or answering a message through the inbox leaves its notification in the queue. A request can therefore show `status: queued` and `receipt: answered` at the same time. The delayed notice can still wake Codex.
+
+When a notice looks familiar, [verify the message ID and both addresses](#verify-a-codex-notice) using `relay_inbox` with the notice ID or `relay --native inbox --id MESSAGE_ID` for a native session. Check the matching row before acting.
+
+- If `reply_to` contains an ID, the message is an answer. Do not reply to it.
+- If the request has `receipt: answered`, a reply already exists. Do not send another reply or repeat work because of the notice.
+- A `received` receipt alone means the message was fetched. Check what work has already been done before continuing.
+
 ## Session lifetime
 
 A terminal registration follows its Unix session leader. A Claude registration follows its local socket. Relay checks these bindings approximately every two seconds. Changes to socket permissions alone preserve the registration as long as ownership and directory checks still pass. Relay checks the device and inode, plus the creation time when the filesystem provides it.
@@ -158,6 +168,8 @@ A terminal registration follows its Unix session leader. A Claude registration f
 Relay removes the registration and rejects queued work if the endpoint disappears or is replaced. If a closed listener leaves its socket file behind, Relay detects the refusal on the next delivery. The local daemon logs the reason. Run `relay doctor my-name@my-host` on that host to see the last removal reason and time while the name is unpublished and the identity is retained.
 
 An ordinary daemon restart can recover the registration if the original endpoint survives. For a new session, choose between a fresh registration and [recovering history and unanswered requests](history.md) before publishing. MCP registration always starts fresh. Use `relay unregister my-name` to retire a registration deliberately.
+
+Restarting Claude Code with `--resume` can preserve the conversation ID while creating a new inbox socket. Relay does not automatically transfer the registration to that socket. An interactive `/resume` or `/clear` can change the conversation on the same socket. After either kind of change, check `relay_whoami` or `relay --native whoami` before using the address. See [Claude session continuity tests](testing.md#claude-session-continuity).
 
 **Upgrading from 0.1.4** — Replace and restart the receiving daemon. The earlier adapter wrote plain text that Claude Code could reject as invalid JSON. No new pairing is needed. Old submitted messages stay in `relay inbox` and are not replayed. For a delivery test, use a fresh message addressed to an authorized test session.
 
