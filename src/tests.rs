@@ -956,6 +956,89 @@ async fn only_an_unambiguous_recipient_lookup_records_a_fetch() {
     );
 }
 
+#[tokio::test]
+async fn an_answered_request_no_longer_needs_a_notice() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let alice = reg(&s, "alice").await;
+    let bob = reg(&s, "bob").await;
+    for body in ["answered early", "still open"] {
+        let send = Action::Send {
+            address: "bob".into(),
+            body: body.into(),
+        };
+        call(&s, &alice, send).await.unwrap();
+    }
+    // Hold both requests as a busy live agent would.
+    s.borrow_mut()
+        .edit(|d| {
+            d.mail.iter_mut().for_each(|m| m.status = Status::Queued);
+            Ok(())
+        })
+        .unwrap();
+    let bob_reg = s.borrow().disk.regs["bob"].clone();
+    let next = || delivery::next(&s, &bob_reg).map(|m| m.body);
+    assert_eq!(next().as_deref(), Some("answered early"));
+    let id = s.borrow().disk.mail[0].message.id.clone();
+    let reply = Action::Reply {
+        id,
+        body: "done".into(),
+    };
+    call(&s, &bob, reply).await.unwrap();
+    assert_eq!(next().as_deref(), Some("still open"));
+    let c = s.borrow();
+    assert_eq!(c.disk.mail[0].status, Status::Submitted);
+    assert_eq!(c.disk.receipt(&c.disk.mail[0]), "answered");
+    assert_eq!(c.disk.mail[1].status, Status::Queued);
+}
+
+#[tokio::test]
+async fn a_full_history_drops_the_oldest_delivered_message() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let alice = reg(&s, "alice").await;
+    reg(&s, "bob").await;
+    let send = |body: &str| Action::Send {
+        address: "bob".into(),
+        body: body.into(),
+    };
+    call(&s, &alice, send("seed")).await.unwrap();
+    s.borrow_mut()
+        .edit(|d| {
+            while d.mail.len() < core::CAP {
+                let mut row = d.mail[0].clone();
+                row.message.id = core::id();
+                d.mail.push(row);
+            }
+            d.mail[0].status = Status::Queued;
+            Ok(())
+        })
+        .unwrap();
+    let ids = || -> Vec<String> {
+        let c = s.borrow();
+        c.disk.mail.iter().map(|m| m.message.id.clone()).collect()
+    };
+    let before = ids();
+    let sent = call(&s, &alice, send("newest")).await.unwrap();
+    let after = ids();
+    assert_eq!(after.len(), core::CAP);
+    assert_eq!(after[0], before[0], "undelivered work must survive");
+    assert_eq!(after[1..core::CAP - 1], before[2..]);
+    assert_eq!(sent["id"], after[core::CAP - 1].as_str());
+
+    // Refuse new work only if nothing can be dropped safely.
+    s.borrow_mut()
+        .edit(|d| {
+            d.mail
+                .iter_mut()
+                .for_each(|m| m.status = Status::Submitting);
+            Ok(())
+        })
+        .unwrap();
+    assert!(call(&s, &alice, send("refused")).await.is_err());
+    assert_eq!(ids(), after);
+}
+
 #[test]
 fn legacy_mail_row_without_fetch_marker_is_accepted() {
     let row: core::Mail = serde_json::from_value(json!({

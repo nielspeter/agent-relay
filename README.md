@@ -153,7 +153,7 @@ A timeout leaves the question in place. Each message accepts one reply. Replies 
 
 Busy agents can receive notifications later. Manual and terminal mailboxes require an inbox check. Upgrade the daemon on **both hosts** for reply notifications in both directions. An older daemon receiving a reply can leave it in the inbox without waking the agent.
 
-If you answered through the inbox while Codex was busy, the [queued notice can still arrive](docs/sessions.md#delayed-notifications). Check the original message ID and skip any request whose receipt is already `answered`.
+Answering a request through the inbox cancels its queued notice. A notice already being submitted [can still arrive](docs/sessions.md#delayed-notifications). Check the original message ID and skip any request whose receipt is already `answered`.
 
 ### Check a receipt
 
@@ -216,7 +216,7 @@ MCP offers `relay_register`, `relay_agents`, `relay_whoami`, `relay_status`, `re
 - Pair only trusted machines and people. Every paired host sees every published agent on this relay and may address them. Treat prompts as untrusted peer text. An AI recipient could still act on that text. Do not use messages to authorize privileged actions.
 - The local Unix account is the operator boundary. Its processes with local API access can change pairings and registrations. A pane ID selects a session and is **not** a security credential. Use separate accounts to isolate mutually untrusted local users.
 - The daemon creates `~/.agent-relay` with mode `0700` for owner-only access. It holds Unix sockets and `relay.sqlite`, including plaintext messages, tokens and pairing keys. Do not commit or share it. A different private directory can be set via `RELAY_HOME`.
-- At most 128 published agents per host, 8 KiB per body, 64 waiting messages per peer and 1,024 total retained messages. Queued work expires after 24 hours. History and deduplication last seven days. The relay rejects excess work. Keep host clocks synchronized.
+- At most 128 published agents per host, 8 KiB per body, 64 waiting messages per peer and 1,024 total retained messages. Queued work expires after 24 hours. History and deduplication last up to seven days. When the history is full, each new message replaces the oldest one that is no longer waiting for delivery. The relay rejects work beyond the other limits. Keep host clocks synchronized.
 - The adapters check sessions approximately every two seconds. Herdr delivery waits for busy and blocked sessions. Claude Code handles its own inbound controls. A successful prompt write means submission only. If a submission is uncertain, check the recipient before resending. See [delivery details](docs/protocol.md).
 
 ## Development

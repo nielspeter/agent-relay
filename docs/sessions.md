@@ -153,7 +153,7 @@ A reply notice includes `In-Reply-To`. Match it to `reply_to` in the incoming in
 
 ### Delayed notifications
 
-Relay waits for an active Codex thread to become idle before starting a new turn. Reading or answering a message through the inbox leaves its notification in the queue. A request can therefore show `status: queued` and `receipt: answered` at the same time. The delayed notice can still wake Codex.
+Relay waits for an active Codex thread to become idle before starting a new turn. Reading a message through the inbox leaves its notification in the queue, so the delayed notice can still wake Codex. Answering a request cancels its queued notice. A notice that Relay is already submitting, or that an older daemon queued, can still arrive after the answer.
 
 When a notice looks familiar, [verify the message ID and both addresses](#verify-a-codex-notice) using `relay_inbox` with the notice ID or `relay --native inbox --id MESSAGE_ID` for a native session. Check the matching row before acting.
 
