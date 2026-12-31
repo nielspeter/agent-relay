@@ -527,6 +527,103 @@ async fn simulated_herdr_readiness_failure_and_replacement() {
 }
 
 #[tokio::test]
+async fn recovered_replies_require_both_hosts_and_the_original_peer() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            trust(&b, "a", invite(&a, "b").await).await;
+            let token = reg(&a, "alice").await;
+            reg(&b, "bob").await;
+            connect(&a, &b);
+            wait_for(|| a.borrow().resolve("bob@b").is_ok()).await;
+            let sent = call(
+                &a,
+                &token,
+                Action::Send {
+                    address: "bob@b".into(),
+                    body: "question".into(),
+                },
+            )
+            .await
+            .unwrap();
+            let id = sent["id"].as_str().unwrap();
+            wait_for(|| a.borrow().disk.mail[0].status == Status::Submitted).await;
+            call(&b, "", Action::Unregister { name: "bob".into() })
+                .await
+                .unwrap();
+            let bob = call(
+                &b,
+                "",
+                Action::Register {
+                    name: Some("bob".into()),
+                    resume: true,
+                    resume_id: None,
+                    manual: true,
+                    pane: None,
+                },
+            )
+            .await
+            .unwrap();
+            let session = b.borrow().disk.regs["bob"].agent.session.clone();
+            {
+                let mut c = b.borrow_mut();
+                assert_eq!(c.disk.reply_routes("a").received[id], session);
+                assert_eq!(c.disk.reply_routes("other"), core::ReplyRoutes::default());
+                for status in [
+                    Status::Rejected,
+                    Status::Expired,
+                    Status::Uncertain,
+                    Status::Queued,
+                ] {
+                    c.disk.mail[0].status = status;
+                    assert!(c.disk.reply_routes("a").received.is_empty());
+                    assert!(!c.disk.owns_endpoint(
+                        &c.disk.regs["bob"].agent,
+                        &c.disk.mail[0],
+                        false
+                    ));
+                }
+                c.disk.mail[0].status = Status::Submitted;
+                c.links.get_mut("a").unwrap().routes = None;
+            }
+            let reply = Action::Reply {
+                id: id.into(),
+                body: "answer".into(),
+            };
+            let err = call(&b, bob.as_str().unwrap(), reply).await.unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("does not support recovered replies")
+            );
+            assert_eq!(b.borrow().disk.mail.len(), 1);
+            wait_for(|| {
+                a.borrow()
+                    .resolve("bob@b")
+                    .is_ok_and(|agent| agent.session == session)
+            })
+            .await;
+            let mut c = a.borrow_mut();
+            let mut answer = c.disk.mail[0].message.clone();
+            answer.reply_to = Some(answer.id.clone());
+            answer.id = core::id();
+            std::mem::swap(&mut answer.from, &mut answer.to);
+            answer.dst = answer.src;
+            answer.src = session;
+            // A replacement session alone cannot reply to an old request.
+            let routes = c.links.get_mut("b").unwrap().routes.take().unwrap();
+            assert!(c.receive("b", answer.clone()).is_err());
+            c.links.get_mut("b").unwrap().routes = Some(core::ReplyRoutes::default());
+            assert!(c.receive("b", answer.clone()).is_err());
+            c.links.get_mut("b").unwrap().routes = Some(routes);
+            assert_eq!(c.receive("b", answer).unwrap(), Status::Submitted);
+            assert_eq!(c.disk.receipt(&c.disk.mail[0]), "answered");
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn duplicate_and_forged_messages() {
     LocalSet::new()
         .run_until(async {

@@ -93,6 +93,12 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                 assert call(p, "whoami") == "review@fixture"
                 call(p, "whoami", alice, fail=True)
                 old_mid = json.loads(call(p,"send",address="bob",body="before restart"))["id"]
+                for _ in range(120):
+                    sent, = json.loads(call(p,"inbox",id=old_mid,sent=True))
+                    if sent["status"] == "submitted":
+                        break
+                    time.sleep(.05)
+                assert sent["status"] == "submitted"
                 call(p,"read",id=mid,fail=True)
                 path.unlink()
                 call(p, "whoami", fail=True)
@@ -114,6 +120,16 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                 assert json.loads(sp.check_output([binary,"--native","read",old_mid],env=current))["body"] == "before restart"
                 assert json.loads(call(p,"inbox")) == []
                 call(p,"reply",id=old_mid,body="old session",fail=True)
+                with client() as other:
+                    reply = json.loads(call(other,"reply",bob,id=old_mid,body="late answer"))
+                sock.settimeout(8)
+                with sock.accept()[0] as incoming:
+                    incoming.settimeout(3)
+                    prompt = json.load(incoming.makefile("rb"))["message"]["content"]
+                assert reply["id"] in prompt and f"In-Reply-To: {old_mid}" in prompt
+                assert "late answer" in prompt
+                sent, = json.loads(call(p,"inbox",id=old_mid,sent=True))
+                assert sent["recovered"] and sent["receipt"] == "answered"
         print("MCP per-call identity, mailbox isolation, replies, missing and conflicting contexts passed")
     finally:
         daemon.terminate()

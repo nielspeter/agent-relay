@@ -446,11 +446,8 @@ async fn dispatch(
                 .enumerate()
                 .filter_map(|(i, r)| {
                     let m = &r.message;
-                    let owned = if sent {
-                        m.sender() == host && m.src == a.session
-                    } else {
-                        m.recipient() == host && m.dst == a.session
-                    };
+                    let owned = c.disk.owns_endpoint(&a, r, sent)
+                        && (sent || m.dst == a.session || c.disk.answer(m).is_none());
                     (owned && id.as_ref().is_none_or(|id| id == &m.id)).then_some(i)
                 })
                 .collect();
@@ -473,7 +470,8 @@ async fn dispatch(
                     let m = &r.message;
                     let receipt = c.disk.receipt(r);
                     json!({"id":m.id,"from":m.from,"to":m.to,"body":m.body,"reply_to":m.reply_to,
-                       "asked":m.asked,"created":m.created,"status":r.status,"receipt":receipt})
+                       "asked":m.asked,"created":m.created,"status":r.status,"receipt":receipt,
+                       "recovered":m.endpoint(sent).1 != a.session})
                 })
                 .collect::<Vec<_>>();
             Ok(json!(msgs))
@@ -499,23 +497,16 @@ async fn dispatch(
             let agent = caller(s, &who).await?;
             let old = {
                 let c = s.borrow();
-                let mut matches = c.disk.mail.iter().filter(|m| {
-                    m.message.dst == agent.session
-                        && m.message.recipient() == host
-                        && m.message.id == id
-                });
+                let mut matches = c
+                    .disk
+                    .mail
+                    .iter()
+                    .filter(|m| m.message.id == id && c.disk.owns_endpoint(&agent, m, false));
                 let old = matches.next().context("no such received message")?;
                 ensure!(matches.next().is_none(), "ambiguous message ID");
-                ensure!(
-                    !matches!(
-                        old.status,
-                        crate::core::Status::Expired | crate::core::Status::Rejected
-                    ),
-                    "message no longer eligible"
-                );
-                old.message.clone()
+                old.clone()
             };
-            submit(s, &agent, &old.from, body, Some(&old))
+            submit(s, &agent, &old.message.from, body, Some(&old))
         }
     }
 }
@@ -525,7 +516,7 @@ fn submit(
     a: &Agent,
     address: &str,
     body: String,
-    reply: Option<&Message>,
+    reply: Option<&Mail>,
 ) -> Result<Value> {
     let mut c = s.borrow_mut();
     let full = c.qualify(address)?;
@@ -592,10 +583,7 @@ impl WaitingAsk {
 
     fn delivered(&self) -> Result<()> {
         self.s.borrow_mut().edit(|d| {
-            if let Some(row) = d
-                .mail
-                .iter_mut()
-                .find(|r| r.message.answers(&self.question))
+            if let Some(row) = d.mail.iter_mut().find(|r| r.answers(&self.question))
                 && row.status == Status::Queued
             {
                 row.status = Status::Submitted;

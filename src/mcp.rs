@@ -40,7 +40,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "relay_inbox",
-        "Verify a notification by incoming ID and record receipt. Omit ID to list messages. Use sent=true to check delivery. No polling needed for live agents.",
+        "Verify a notification by incoming ID and record receipt. Omit ID to list messages, including unanswered requests after explicit recovery. Use sent=true to check delivery. No polling needed for live agents.",
         &[],
     ),
     (

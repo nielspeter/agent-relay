@@ -4,7 +4,7 @@ Protocol version 1 supports [two-way messaging over a single SSH connection](../
 
 ## Local history
 
-Version 0.2.0 adds a local UUID per agent identity. It groups the session IDs that the local operator has explicitly connected through [recovery](history.md). A fresh registration creates a new UUID. No UUID or history query travels on the peer link. Session IDs still bind delivery, inbox access, replies and fetch acknowledgments. A previous session's messages can be read through history without acknowledging or reactivating them. The local API accepts legacy registrations as fresh registrations and uses `register_v2` for new requests so an older daemon cannot silently ignore recovery flags.
+Version 0.2.0 adds a local UUID per agent identity. It groups the session IDs that the local operator has explicitly connected through [recovery](history.md). A fresh registration creates a new UUID. No UUID or history query travels on the peer link. Live session IDs bind delivery and fetch acknowledgments. Same-address recovery can also restore access to submitted requests. History reads do not acknowledge or reactivate any messages. The local API accepts legacy registrations as fresh registrations and uses `register_v2` for new requests so an older daemon cannot silently ignore recovery flags.
 
 ## Connecting and exchanging directories
 
@@ -26,6 +26,12 @@ Use newline-delimited UTF-8 JSON frames bounded to 256 KiB including the newline
 
 The receiving relay already knows the sending host from the authenticated stream. Keep local pane IDs, command lines, working directories and terminal contents private. Generate a new session ID whenever an agent is replaced, even if it reuses the same pane and name.
 
+## Reply continuity
+
+New daemons include an optional `routes` object in each directory snapshot and delta. Its `sent` and `received` maps associate original message IDs with current delivery sessions. Each map covers only retained, submitted requests exchanged with that peer by explicitly resumed identities at the original addresses. A delta replaces both maps in full. An empty object with both maps empty signals support. When the field is absent, only the original sessions can exchange replies.
+
+Both hosts validate the original ID, the reversed addresses and the current delivery endpoints. For each changed session the responsible host checks local ownership and the other host checks its peer's directory mapping for that message and direction. Relay records the original session pair locally with an accepted recovered reply so receipt matching survives restarts. No historical session IDs or identity UUIDs are included in the directory. Recovery never redirects existing queued messages.
+
 ## Asking a question
 
 Resolve the caller from the local adapter and the destination from the most recent directory. The sending daemon expands a [unique short name](addressing.md) before routing. Peer frames and stored messages always carry full addresses. Bind the request to both live sessions. The examples use illustrative timestamps and 32-character hexadecimal IDs. `src` and `dst` are session IDs. Only the original sender receives the reply.
@@ -42,7 +48,7 @@ A new remote send is `pending` until the peer accepts or rejects it. The origin 
 
 - Validate the sender, recipient and message size before accepting a request. Reject unknown or revoked sessions. Derive the displayed sender from the authenticated directory.
 - Store each accepted message once, keyed by peer ID and message ID. A duplicate receives the last known receipt. Limit queue size and retention per peer.
-- Route replies using the stored request. Accept one reply from the addressed peer and session. Reject replies to replies. Queue every agent message for delivery, including replies. An outstanding local `ask` reserves only its matching reply until the daemon writes the answer to the caller. A successful write marks it submitted without a second prompt.
+- Route replies using the stored request. Accept one reply from the addressed session or its verified same-address successor. Reject replies to replies. Queue every agent message for delivery, including replies. An outstanding local `ask` reserves only its matching reply until the daemon writes the answer to the caller. A successful write marks it submitted without a second prompt.
 - A timeout stops waiting and leaves the question in place. If no call is waiting, including after a timeout, failed response write or daemon restart, deliver the queued reply through the usual adapter. Include its own ID and `In-Reply-To` with the original ID. The receiving daemon makes this decision locally. The peer protocol is unchanged. Receipts never trigger prompts.
 
 ## Inbox access and answers

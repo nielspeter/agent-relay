@@ -1,6 +1,6 @@
 //! Only a local registration can access its history. Neither durable identities
-//! nor prior session IDs are ever advertised to peers or used to route messages.
-use crate::core::{Agent, Disk, Mail, Message, RETENTION, now, uid, valid};
+//! nor prior session IDs are ever advertised to peers.
+use crate::core::{Agent, Disk, Mail, Message, RETENTION, ReplyRoutes, now, uid, valid};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -162,6 +162,66 @@ impl Filters {
 }
 
 impl Disk {
+    pub fn owns_endpoint(&self, agent: &Agent, row: &Mail, sent: bool) -> bool {
+        let (address, session) = row.message.endpoint(sent);
+        let Some((name, host)) = address.split_once('@') else {
+            return false;
+        };
+        host == self.host
+            && name == agent.name
+            && (session == agent.session
+                || (row.recoverable()
+                    && self
+                        .identities
+                        .owner(&agent.session)
+                        .is_some_and(|owner| owner.sessions.contains(session))))
+    }
+
+    pub fn reply_routes(&self, peer: &str) -> ReplyRoutes {
+        let mut routes = ReplyRoutes::default();
+        let mut previous = BTreeMap::new();
+        for owner in self
+            .identities
+            .0
+            .values()
+            .filter(|p| p.retired.is_none() && p.sessions.len() > 1)
+        {
+            let Some(agent) = self.available(&owner.name) else {
+                continue;
+            };
+            if !owner.sessions.contains(&agent.session) {
+                continue;
+            }
+            for session in &owner.sessions {
+                if session != &agent.session {
+                    previous.insert(session.as_str(), agent);
+                }
+            }
+        }
+        if previous.is_empty() {
+            return routes;
+        }
+        for row in &self.mail {
+            let m = &row.message;
+            let sent = m.sender() == self.host;
+            if !row.recoverable() || (if sent { m.recipient() } else { m.sender() }) != peer {
+                continue;
+            }
+            let (address, session) = m.endpoint(sent);
+            if let Some(agent) = previous.get(session)
+                && address.split_once('@') == Some((&agent.name, &self.host))
+            {
+                let map = if sent {
+                    &mut routes.sent
+                } else {
+                    &mut routes.received
+                };
+                map.insert(m.id.clone(), agent.session.clone());
+            }
+        }
+        routes
+    }
+
     pub fn receipt(&self, mail: &Mail) -> Value {
         if self.answer(&mail.message).is_some() {
             json!("answered")

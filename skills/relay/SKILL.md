@@ -56,7 +56,7 @@ Only on request, verify `relay_whoami`, then list previews with `relay_history` 
 
 CLI equivalents are `relay history --with reviewer@mac --since 1d`, `relay search "build passed"` and `relay read ID`. Use `--native` for MCP's native identity inside Herdr. History covers seven days on this host and leaves receipts unchanged. Use the current inbox to verify a live notice.
 
-A fresh registration, including `relay_register`, starts empty even under a reused name. If the owner wants a previous identity back, stop before registering. Only on explicit owner instruction use the local CLI in the intended session, e.g. `relay --native register reviewer --resume` for native MCP. If ambiguous, have the owner select the inactive identity from `relay identities`. Never choose one by guessing or retire an active session to free the name.
+A fresh registration, including `relay_register`, starts empty even under a reused name. If the owner wants a previous identity back, stop before registering. Only on explicit owner instruction use the local CLI in the intended session, e.g. `relay --native register reviewer --resume` for native MCP. If ambiguous, have the owner select the inactive identity from `relay identities`. Never choose one by guessing or retire an active session to free the name. After explicit same-address recovery, check the inbox for unanswered requests marked `recovered`. Verify them like any live request. Never answer from history alone. A new reply can reach the recovered agent if both hosts support recovery.
 
 ## Verify an incoming Codex notice
 

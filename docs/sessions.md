@@ -141,7 +141,7 @@ A reply notice includes `In-Reply-To`. Match it to `reply_to` in the incoming in
 
 ## Session lifetime
 
-A terminal registration follows its Unix session leader. A Claude registration follows its local socket. Relay checks these bindings approximately every two seconds. A removed or replaced endpoint loses its registration and queued work is rejected. An ordinary daemon restart can recover the registration if the original endpoint survives. For a new session, choose between a fresh registration and [recovering the previous history](history.md) before publishing. MCP registration always starts fresh. Use `relay unregister my-name` to retire a registration deliberately.
+A terminal registration follows its Unix session leader. A Claude registration follows its local socket. Relay checks these bindings approximately every two seconds. A removed or replaced endpoint loses its registration and queued work is rejected. An ordinary daemon restart can recover the registration if the original endpoint survives. For a new session, choose between a fresh registration and [recovering history and unanswered requests](history.md) before publishing. MCP registration always starts fresh. Use `relay unregister my-name` to retire a registration deliberately.
 
 **Upgrading from 0.1.4** — Replace and restart the receiving daemon. The earlier adapter wrote plain text that Claude Code could reject as invalid JSON. No new pairing is needed. Old submitted messages stay in `relay inbox` and are not replayed. For a delivery test, use a fresh message addressed to an authorized test session.
 

@@ -97,25 +97,39 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         resumed = run("register", "worker", "--manual", "--resume")
         assert resumed != user and profile("worker") == worker_id
         assert run("history", token=resumed) == rows
-        assert run("inbox", token=resumed) == run("inbox", "--sent", token=resumed) == []
-        run("reply", mid, "stale", token=resumed, error="no such received")
+        incoming, = run("inbox", token=resumed)
+        sent, = run("inbox", "--sent", token=resumed)
+        assert incoming["id"] == mid and incoming["recovered"]
+        assert sent["id"] == outgoing and sent["recovered"]
         assert run("read", mid, token=resumed)["receipt"] == "submitted"
         assert run("inbox", "--sent", "--id", mid, token=sender)[0]["receipt"] == "submitted"
+        run("reply", mid, "recovered", token=resumed)
+        run("reply", outgoing, "late answer", token=sender)
+        run("reply", mid, "duplicate", token=resumed, error="already answered")
+        assert run("read", mid, token=sender)["receipt"] == "answered"
+        assert run("read", outgoing, token=resumed)["receipt"] == "answered"
+        remaining, = run("inbox", token=resumed)
+        assert remaining["body"] == "late answer" and not remaining["recovered"]
+        unanswered = run("send", "worker", "before rename", token=sender)["id"]
+        rows = run("history", token=resumed)
         run("unregister", "worker")
         fresh = run("register", "worker", "--manual")
         assert profile("worker") != worker_id and run("history", token=fresh) == []
         run("read", mid, token=fresh, error="no such message")
+        run("reply", unanswered, "different owner", token=fresh, error="no such received")
         different = run("send", "worker", "fresh identity only", token=sender)["id"]
         run("unregister", "worker")
         run("register", "worker", "--manual", "--resume", error="multiple saved identities")
         renamed = run("register", "review", "--manual", "--resume-id", worker_id)
         assert profile("review") == worker_id
         assert run("history", token=renamed) == rows
+        assert run("inbox", token=renamed) == []
+        run("reply", unanswered, "changed address", token=renamed, error="no such received")
         run("read", different, token=renamed, error="no such message")
         run("send", "sender", "renamed", token=renamed)
     with daemon():
         assert profile("review") == worker_id
         rows = run("history", token=renamed)
-        assert len(rows) == 3 and rows[0]["from"] == "review@fixture"
+        assert len(rows) == 6 and rows[0]["from"] == "review@fixture"
         assert run("history", "--with", "missing", token=renamed) == []
     print("Legacy upgrade, identity isolation, receipts, search, resume and rename passed")

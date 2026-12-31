@@ -112,7 +112,7 @@ relay search "release checklist"
 relay read MESSAGE_ID
 ```
 
-If your session is still registered after compaction, just ask it to catch up. With the optional skill, try `$relay catchup` in Codex or `/relay catchup` in Claude Code. A replacement session can recover a retired identity with `relay register backend --resume`. A plain registration starts empty even when the name matches. See [history and recovery](docs/history.md) for native MCP sessions, name conflicts and retention.
+If your session is still registered after compaction, just ask it to catch up. With the optional skill, try `$relay catchup` in Codex or `/relay catchup` in Claude Code. A replacement session can recover a retired identity with `relay register backend --resume`. Under the original address, it can also answer retained, delivered requests and receive replies to earlier sends and asks. Upgrade both daemons for cross-host recovery. A plain registration starts empty even when the name matches. See [history and recovery](docs/history.md) for native MCP sessions, name conflicts and retention.
 
 ## Publish two existing Herdr agents
 
