@@ -44,8 +44,8 @@ def daemon(exe=binary):
 
 
 with tempfile.TemporaryDirectory(dir="/tmp") as work:
-    state = Path(work) / ".remote-a2a"
-    env = dict(HOME=work, PATH="/usr/bin:/bin", USER="fixture")
+    state = Path(work) / "state"
+    env = dict(HOME=work, RELAY_HOME=str(state), PATH="/usr/bin:/bin", USER="fixture")
     text = "ø" * 122 + "\nSensitive second line: SiGning"
     with daemon(old):
         def legacy(*args, **kwargs):
