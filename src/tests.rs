@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    api::{Caller, dispatch},
+    api::Caller,
     core::{Agent, Core, Registration, Shared, Status},
 };
 use serde_json::json;
@@ -413,9 +413,9 @@ async fn adapter_holds_replaced_target() {
             Ok(())
         })
         .unwrap();
-    let r = dispatch(
+    let r = call(
         &s,
-        caller(&token),
+        &token,
         Action::Send {
             address: "receiver@a".into(),
             body: "queued".into(),

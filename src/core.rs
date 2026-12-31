@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Read,
     path::Path,
     rc::Rc,
@@ -124,6 +124,13 @@ impl Message {
     pub fn recipient(&self) -> &str {
         self.to.split_once('@').map(|x| x.1).unwrap_or("")
     }
+    pub fn answers(&self, question: &Message) -> bool {
+        self.reply_to.as_ref() == Some(&question.id)
+            && self.src == question.dst
+            && self.dst == question.src
+            && self.from == question.to
+            && self.to == question.from
+    }
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Mail {
@@ -223,13 +230,10 @@ impl Disk {
         Ok(())
     }
     pub fn answer(&self, question: &Message) -> Option<&Message> {
-        self.mail.iter().map(|m| &m.message).find(|m| {
-            m.reply_to.as_ref() == Some(&question.id)
-                && m.src == question.dst
-                && m.dst == question.src
-                && m.from == question.to
-                && m.to == question.from
-        })
+        self.mail
+            .iter()
+            .map(|m| &m.message)
+            .find(|m| m.answers(question))
     }
 }
 
@@ -248,6 +252,9 @@ pub struct Candidate {
 }
 pub struct Core {
     pub disk: Disk,
+    // Only live local API calls can consume replies instead of the adapter.
+    // After a restart every queued reply is eligible for prompt delivery.
+    pub waiting_asks: BTreeSet<String>,
     store: Store,
     pub links: BTreeMap<String, Link>,
     pub candidates: BTreeMap<String, Candidate>,
@@ -290,6 +297,7 @@ impl Core {
         Ok(Rc::new(RefCell::new(Self {
             store,
             disk,
+            waiting_asks: BTreeSet::new(),
             links: BTreeMap::new(),
             candidates: BTreeMap::new(),
             tailscale_error: None,
@@ -362,11 +370,9 @@ impl Core {
         );
         ensure!(src.session != dest.session, "cannot send to yourself");
         if let Some(old) = reply {
+            ensure!(old.reply_to.is_none(), "cannot reply to a reply");
             ensure!(
-                old.dst == src.session
-                    && old.src == dest.session
-                    && old.from == address
-                    && old.reply_to.is_none(),
+                old.dst == src.session && old.src == dest.session && old.from == address,
                 "reply session mismatch"
             );
             ensure!(self.disk.answer(old).is_none(), "already answered");
@@ -384,7 +390,7 @@ impl Core {
         };
         let state = if m.recipient() != self.disk.host {
             Status::Pending
-        } else if reply.is_some() || dest.inbox_only() {
+        } else if dest.inbox_only() {
             Status::Submitted
         } else {
             Status::Queued
@@ -421,20 +427,13 @@ impl Core {
                 .mail
                 .iter()
                 .map(|r| &r.message)
-                .find(|q| {
-                    q.id == *rid
-                        && q.src == m.dst
-                        && q.dst == m.src
-                        && q.from == m.to
-                        && q.to == m.from
-                        && q.reply_to.is_none()
-                })
+                .find(|q| q.reply_to.is_none() && m.answers(q))
                 .context("unknown question")?;
             if self.disk.answer(original).is_some() || m.asked {
                 bail!("unexpected answer")
             }
         }
-        let status = if m.reply_to.is_some() || target.inbox_only() {
+        let status = if target.inbox_only() {
             Status::Submitted
         } else {
             Status::Queued

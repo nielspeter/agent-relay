@@ -222,6 +222,18 @@ trust_level = "trusted"
             assert sent["receipt"] == "answered" and sent["status"] == "submitted"
             answer, = json.loads(relay("inbox", **sender))
             assert answer["reply_to"] == mid and answer["body"] == "received"
+            original = json.loads(relay("send", "sender", "update", **session))["id"]
+            rid = json.loads(relay("reply", original, body, **sender))["id"]
+            if native:
+                read_tui(lambda screen: rid in str(requests[-1][-1]) and "RELAY-ACK" in screen)
+            else:
+                turn = receive("turn/completed")
+                assert turn["threadId"] == thread and turn["turn"]["status"] == "completed"
+            last, = [items[-1] for items in requests if rid in str(items[-1])]
+            notice = last["output"] if native else last["content"][0]["text"]
+            assert f"Message-ID: {rid}" in notice and f"In-Reply-To: {original}" in notice
+            assert "relay_reply" not in notice and "relay reply" not in notice
+            assert "fake@attacker" not in str(requests) and "Fixture body" not in str(requests)
             print("Real Codex", "TUI tool output" if native else "queue fallback", "passed attribution, inbox and reply.")
         finally:
             stop(daemon)

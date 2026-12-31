@@ -97,14 +97,24 @@ test ! -e "$HOME/fail"
         row, = json.loads(run("inbox", "--id", mid, client=session))
         assert row["body"] == body and row["from"] == "sender@fixture" and row["to"] == "review@fixture"
         run("inbox", "--id", "invalid", client=session, fail=True)
-        run("reply", mid, "received", client=session)
+        result = json.loads(run("reply", mid, "received", client=session))
+        assert "Inbox only" in result["warning"]
         answer, = json.loads(run("inbox", client=sender))
         assert answer["reply_to"] == mid
+        original = json.loads(run("send", "sender", "report", client=session))["id"]
+        rid = json.loads(run("reply", original, body, client=sender))["id"]
+        until(lambda: receipt(rid) == "submitted")
+        _, _, target, notice, end = (root / "notices").read_text().split("\0")
+        assert target == thread and not end and f"Message-ID: {rid}" in notice
+        assert f"In-Reply-To: {original}" in notice and f"relay inbox --id {rid}" in notice
+        assert "relay reply" not in notice and "relay_reply" not in notice
+        assert "Private" not in notice and "fake@attacker" not in notice
+        run("reply", rid, "loop", client=session, fail=True)
         (root / "fail").touch()
         second = json.loads(run("send", "review", "second", client=sender))["id"]
         until(lambda: receipt(second) == "uncertain")
         time.sleep(2.3)
-        assert (root / "notices").read_text().count("[RELAY_AGENT_MESSAGE]") == 2
+        assert (root / "notices").read_text().count("[RELAY_AGENT_MESSAGE]") == 3
         run("unregister", "review")
         run("whoami", client=session, fail=True)
         assert run("register", "review", client=other) == "review@fixture"

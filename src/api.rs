@@ -106,16 +106,16 @@ Automatic detection
     Whoami,
     /// Look up a published agent by unique name or name@host.
     Status { address: String },
-    /// Send to a unique name or name@host without waiting for a reply.
+    /// Notify an agent without waiting. A reply wakes your agent.
     Send { address: String, body: String },
-    /// Ask a unique name or name@host and wait for a correlated answer.
+    /// Notify an agent and wait for the answer. A late reply wakes your agent.
     Ask {
         address: String,
         body: String,
         #[arg(long, default_value = "2m")]
         timeout: String,
     },
-    /// Answer a received message by ID.
+    /// Answer a send or ask once by ID. Relay returns it to the waiting call or wakes the sender.
     Reply { id: String, body: String },
     /// Read received messages, or outbound receipts with --sent.
     Inbox {
@@ -243,7 +243,12 @@ fn pair(s: &Shared, host: String, node: Option<String>, key: String) -> Result<(
     })
 }
 
-pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> {
+async fn dispatch(
+    s: &Shared,
+    who: Caller,
+    action: Action,
+    waiting: &mut Option<WaitingAsk>,
+) -> Result<Value> {
     use Action::*;
     let host = s.borrow().disk.host.clone();
     match action {
@@ -473,23 +478,22 @@ pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> 
                 .collect::<Vec<_>>();
             Ok(json!(msgs))
         }
-        Send { address, body } => {
-            submit(s, &caller(s, &who).await?, &address, body, None, None).await
-        }
+        Send { address, body } => submit(s, &caller(s, &who).await?, &address, body, None),
         Ask {
             address,
             body,
             timeout,
         } => {
-            submit(
-                s,
-                &caller(s, &who).await?,
-                &address,
-                body,
-                Some(duration(&timeout)?),
-                None,
-            )
-            .await
+            let agent = caller(s, &who).await?;
+            let limit = duration(&timeout)?;
+            let full = s.borrow().qualify(&address)?;
+            let question = s.borrow_mut().send(&agent, &full, body, true, None)?;
+            s.borrow_mut().waiting_asks.insert(question.id.clone());
+            let ask = waiting.insert(WaitingAsk {
+                s: s.clone(),
+                question,
+            });
+            ask.wait(limit).await
         }
         Reply { id, body } => {
             let agent = caller(s, &who).await?;
@@ -511,50 +515,94 @@ pub async fn dispatch(s: &Shared, who: Caller, action: Action) -> Result<Value> 
                 );
                 old.message.clone()
             };
-            submit(s, &agent, &old.from, body, None, Some(&old)).await
+            submit(s, &agent, &old.from, body, Some(&old))
         }
     }
 }
 
-async fn submit(
+fn submit(
     s: &Shared,
     a: &Agent,
     address: &str,
     body: String,
-    wait: Option<Duration>,
     reply: Option<&Message>,
 ) -> Result<Value> {
-    let full = s.borrow().qualify(address)?;
-    let m = s.borrow_mut().send(a, &full, body, wait.is_some(), reply)?;
-    let Some(limit) = wait else {
-        let status = s.borrow().disk.mail.last().unwrap().status;
-        return Ok(json!({"id":m.id,"status":status}));
-    };
-    timeout(limit, async {
-        loop {
-            {
-                let c = s.borrow();
-                if let Some(answer) = c.disk.answer(&m) {
-                    return Ok(json!(answer.body));
+    let mut c = s.borrow_mut();
+    let full = c.qualify(address)?;
+    let dest = c.resolve(&full)?;
+    let m = c.send(a, &full, body, false, reply)?;
+    let status = c.disk.mail.last().unwrap().status;
+    let mut result = json!({"id":m.id,"status":status});
+    if dest.inbox_only() {
+        result["warning"] = json!("Inbox only. This mailbox has no agent to wake.");
+    } else if dest.adapter == "codex" && dest.state == "unloaded" {
+        result["warning"] = json!("Codex thread unloaded. Notification may be delayed.");
+    }
+    Ok(result)
+}
+
+// Hold off the adapter until the API response is written. On timeout,
+// disconnect or cancellation, dropping the guard leaves the reply queued.
+struct WaitingAsk {
+    s: Shared,
+    question: Message,
+}
+
+impl Drop for WaitingAsk {
+    fn drop(&mut self) {
+        self.s.borrow_mut().waiting_asks.remove(&self.question.id);
+    }
+}
+
+impl WaitingAsk {
+    async fn wait(&self, limit: Duration) -> Result<Value> {
+        let s = &self.s;
+        let m = &self.question;
+        timeout(limit, async {
+            loop {
+                {
+                    let c = s.borrow();
+                    if let Some(answer) = c.disk.answer(m) {
+                        return Ok(json!(answer.body));
+                    }
+                    let entry = c
+                        .disk
+                        .mail
+                        .iter()
+                        .find(|r| &r.message == m)
+                        .context("message expired")?;
+                    if matches!(
+                        entry.status,
+                        Status::Rejected | Status::Uncertain | Status::Expired
+                    ) {
+                        bail!("{}: {:?}", m.id, entry.status)
+                    }
                 }
-                let entry = c
-                    .disk
-                    .mail
-                    .iter()
-                    .find(|r| r.message == m)
-                    .context("message expired")?;
-                if matches!(
-                    entry.status,
-                    Status::Rejected | Status::Uncertain | Status::Expired
-                ) {
-                    bail!("{}: {:?}", m.id, entry.status)
-                }
+                sleep(Duration::from_millis(100)).await
             }
-            sleep(Duration::from_millis(100)).await
-        }
-    })
-    .await
-    .with_context(|| format!("{} timed out; late replies go to relay inbox", m.id))?
+        })
+        .await
+        .with_context(|| {
+            format!(
+                "{} timed out. Late replies still notify agents and appear in relay inbox.",
+                m.id
+            )
+        })?
+    }
+
+    fn delivered(&self) -> Result<()> {
+        self.s.borrow_mut().edit(|d| {
+            if let Some(row) = d
+                .mail
+                .iter_mut()
+                .find(|r| r.message.answers(&self.question))
+                && row.status == Status::Queued
+            {
+                row.status = Status::Submitted;
+            }
+            Ok(())
+        })
+    }
 }
 
 pub async fn serve(
@@ -565,10 +613,17 @@ pub async fn serve(
     let mut r = BufReader::new(r);
     let (caller, action): (Caller, Action) =
         timeout(Duration::from_secs(10), link::read(&mut r, link::MAX_FRAME)).await??;
-    let result = dispatch(&s, caller, action)
+    let mut waiting = None;
+    let result = dispatch(&s, caller, action, &mut waiting)
         .await
         .map_err(|e| format!("{e:#}"));
-    link::write(&mut w, &result, MAX_RESPONSE).await
+    link::write(&mut w, &result, MAX_RESPONSE).await?;
+    if result.is_ok()
+        && let Some(ask) = waiting
+    {
+        ask.delivered()?;
+    }
+    Ok(())
 }
 
 pub async fn request(dir: &Path, action: Action) -> Result<Value> {
