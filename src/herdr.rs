@@ -124,7 +124,7 @@ pub fn pane(r: &Registration) -> Option<&str> {
 
 enum Observation {
     Same(String),
-    Removed,
+    Removed(&'static str),
     Unknown,
 }
 
@@ -133,13 +133,13 @@ async fn observe(reg: &Registration, all: &[Value]) -> Observation {
         return Observation::Unknown;
     };
     let Some(item) = all.iter().find(|a| a["pane_id"] == pane) else {
-        return Observation::Removed;
+        return Observation::Removed("pane missing");
     };
     match foreground(item, pane).await {
         Ok((witness, _, state)) if reg.binding == format!("{pane}|{witness}") => {
             Observation::Same(state)
         }
-        Ok(_) => Observation::Removed,
+        Ok(_) => Observation::Removed("pane session replaced"),
         Err(_) => Observation::Unknown,
     }
 }
@@ -189,20 +189,20 @@ pub(crate) async fn reconcile(s: &Shared) -> Result<()> {
             Ok(list) => observe(&r, list).await,
             Err(_) => Observation::Unknown,
         };
-        let name = r.agent.name.clone();
+        let state = match obs {
+            Observation::Removed(reason) => {
+                s.borrow_mut().unpublish(&r, reason)?;
+                continue;
+            }
+            Observation::Unknown => "unavailable".into(),
+            Observation::Same(state) => state,
+        };
         let ready = s.borrow_mut().edit(|d| {
-            if d.regs.get(&name) != Some(&r) {
+            if d.regs.get(&r.agent.name) != Some(&r) {
                 return Ok(false);
             }
-            match obs {
-                Observation::Removed => {
-                    d.unpublish(&name);
-                    return Ok(false);
-                }
-                Observation::Unknown => r.agent.state = "unavailable".into(),
-                Observation::Same(state) => r.agent.state = state,
-            }
-            d.regs.insert(name, r.clone());
+            r.agent.state = state;
+            d.regs.insert(r.agent.name.clone(), r.clone());
             Ok(matches!(r.agent.state.as_str(), "idle" | "done"))
         })?;
         if ready {

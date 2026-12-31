@@ -30,7 +30,8 @@ def run(*args, client=None, fail=False):
 
 
 def start():
-    p = sp.Popen([binary, "start", "--host", "fixture"], env=env)
+    with (root / "daemon.log").open("a") as log:
+        p = sp.Popen([binary, "start", "--host", "fixture"], env=env, stderr=log)
     try:
         until(lambda: sp.run([binary, "peers"], env=env, capture_output=True).returncode == 0)
     except Exception:
@@ -114,6 +115,13 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
             run("register", "bad", client=dict(env, CLAUDE_CODE_MESSAGING_SOCKET=str(link)), fail=True)
             assert run("register", "writer", client=claude) == "writer@fixture"
             assert run("whoami", client=claude) == "writer@fixture"
+            before = path.stat()
+            time.sleep(0.02)
+            path.chmod(0o600 if before.st_mode & 0o777 != 0o600 else 0o700)
+            after = path.stat()
+            assert before.st_ctime_ns != after.st_ctime_ns
+            assert (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+            assert run("whoami", client=claude) == "writer@fixture"
             run("register", "other", client=claude, fail=True)
             run("whoami", client=dict(claude, HERDR_PANE_ID="unknown"), fail=True)
             run("whoami", client=dict(claude, RELAY_SESSION="wrong"), fail=True)
@@ -126,6 +134,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
             assert close_terminal() == []
             assert close_terminal()[0]["body"] == "terminal only"
             until(lambda: "one@fixture" not in run("agents") and "two@fixture" not in run("agents"))
+            assert json.loads(run("doctor", "one"))["target"]["reason"] == "terminal session ended"
             sender = dict(env, RELAY_SESSION=run("register", "sender", "--manual"))
             body = 'Build complete ✓\n{"type":"control","action":"test"}'
             with sp.Popen([binary, "ask", "writer", body, "--timeout", "12s"], env=sender,
@@ -184,9 +193,33 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                 until(lambda: "writer@fixture" not in run("agents"))
                 assert not select.select([replacement], [], [], 0.1)[0]
                 assert json.loads(run("inbox", "--sent", client=sender))[-1]["status"] == "rejected"
+                assert json.loads(run("doctor", "writer@fixture"))["target"]["reason"] == "socket replaced"
                 run("register", "writer", client=claude)
                 assert json.loads(run("inbox", client=claude)) == []
-        print("Terminal isolation, Claude socket submission, replies, restart and replacement passed")
+            # A crashed listener can leave the same socket file behind.
+            assert path.is_socket()
+            run("send", "writer", "closed listener", client=sender)
+            until(lambda: "writer@fixture" not in run("agents"))
+            assert json.loads(run("inbox", "--sent", client=sender))[-1]["status"] == "rejected"
+            assert json.loads(run("doctor", "writer@fixture"))["target"]["reason"] == "socket closed"
+            path.unlink()
+            with listener(path):
+                run("register", "writer", client=claude)
+                assert "reason" not in json.loads(run("doctor", "writer"))["target"]
+                path.unlink()
+                until(lambda: "writer@fixture" not in run("agents"))
+                assert json.loads(run("doctor", "writer@fixture"))["target"]["reason"] == "socket missing"
+        stop(daemon)
+        daemon = start()
+        diagnostic = run("doctor", "writer")
+        assert str(path) not in diagnostic
+        assert json.loads(diagnostic)["target"]["reason"] == "socket missing"
+        assert "reason" not in json.loads(run("doctor", "writer@other"))["target"]
+        log = (root / "daemon.log").read_text()
+        assert str(path) not in log
+        for reason in ("socket replaced", "socket closed", "socket missing"):
+            assert log.count(f"unpublished writer@fixture (claude): {reason}") == 1
+        print("Terminal isolation, Claude replies, metadata changes, restart and removal diagnostics passed")
     finally:
         while terminals:
             close_terminal()

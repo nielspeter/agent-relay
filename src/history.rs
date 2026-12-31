@@ -12,6 +12,8 @@ struct Identity {
     name: String,
     sessions: BTreeSet<String>,
     retired: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removal_reason: Option<String>,
     #[serde(default)]
     adapter: Option<String>,
 }
@@ -54,6 +56,7 @@ impl Identities {
                     name: agent.name.clone(),
                     sessions: BTreeSet::new(),
                     retired: None,
+                    removal_reason: None,
                     adapter: None,
                 },
             );
@@ -65,15 +68,31 @@ impl Identities {
         }
         profile.name.clone_from(&agent.name);
         profile.retired = None;
+        profile.removal_reason = None;
         profile.adapter = Some(agent.adapter.clone());
         profile.sessions.insert(agent.session.clone());
         Ok(())
     }
 
-    pub fn retire(&mut self, session: &str) {
-        if let Some(p) = self.0.values_mut().find(|p| p.sessions.contains(session)) {
-            p.retired = Some(now());
+    pub fn retire(&mut self, agent: &Agent, reason: &str) {
+        // Keep only the latest reason per local name, even if two
+        // registrations were retired in the same second.
+        for p in self.0.values_mut().filter(|p| p.name == agent.name) {
+            if p.sessions.contains(&agent.session) {
+                p.retired = Some(now());
+                p.removal_reason = Some(reason.into());
+            } else {
+                p.removal_reason = None;
+            }
         }
+    }
+
+    pub fn removal(&self, name: &str) -> Option<(u64, &str)> {
+        let p = self
+            .0
+            .values()
+            .find(|p| p.name == name && p.removal_reason.is_some())?;
+        Some((p.retired?, p.removal_reason.as_deref()?))
     }
 
     // Only migrate registrations whose session IDs are still in the old DB.

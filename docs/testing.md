@@ -36,4 +36,4 @@ The following checks use installed client programs, temporary homes and local mo
 
 A loaded Codex thread can outlive its terminal. A submitted message may still be waiting for the agent to read it. Check the [receipt](../README.md#check-a-receipt) before retrying.
 
-Claude registration tracks the inbox socket, including its metadata change time. Reapplying permissions on Linux can invalidate a live registration. Check `relay_whoami` before re-registering. A new Claude session normally has a new inbox.
+The standalone test changes permissions on a live Claude inbox, restarts the daemon, and checks delivery and removal diagnostics. During an upgrade, Relay converts an older socket binding only if its saved metadata still matches. If it already changed, check `relay doctor NAME@HOST` and `relay_whoami` before re-registering. A new Claude process normally has a new inbox.

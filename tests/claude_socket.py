@@ -31,7 +31,7 @@ class Stub(BaseHTTPRequestHandler):
                        usage=dict(input_tokens=2, output_tokens=1))
         frames = [
             dict(type="message_start", message=message),
-            dict(type="content_block_start", index=0, content=dict(type="text", text="")),
+            dict(type="content_block_start", index=0, content_block=dict(type="text", text="")),
             dict(type="content_block_delta", index=0, delta=dict(type="text_delta", text="OK")),
             dict(type="content_block_stop", index=0),
             dict(type="message_delta", delta=dict(stop_reason="end_turn", stop_sequence=None),

@@ -220,9 +220,9 @@ impl Disk {
             }
         }
     }
-    pub fn unpublish(&mut self, name: &str) {
+    fn unpublish(&mut self, name: &str, reason: &str) {
         if let Some(r) = self.regs.remove(name) {
-            self.identities.retire(&r.agent.session);
+            self.identities.retire(&r.agent, reason);
             for m in &mut self.mail {
                 if m.status.waiting()
                     && ((m.message.recipient() == self.host && m.message.dst == r.agent.session)
@@ -321,6 +321,14 @@ impl Core {
         ensure!(valid(&disk.host), "invalid host name");
         for r in disk.regs.values_mut() {
             disk.identities.migrate(&r.agent)?;
+            // Normalize old socket stamps before accepting any local calls,
+            // including attempts to register the same inbox under another name.
+            if r.agent.adapter == "claude"
+                && let Ok(session) = serde_json::from_str::<crate::session::Session>(&r.binding)
+                && let Ok(current) = session.verified()
+            {
+                r.binding = serde_json::to_string(&current)?;
+            }
             if r.agent.adapter != "manual" {
                 r.agent.state = "unavailable".into()
             }
@@ -350,6 +358,22 @@ impl Core {
             self.disk = next
         }
         Ok(r)
+    }
+    // An adapter can be awaiting I/O when a new session takes the name.
+    pub fn unpublish(&mut self, reg: &Registration, reason: &'static str) -> Result<()> {
+        let name = &reg.agent.name;
+        if self.disk.regs.get(name) != Some(reg) {
+            return Ok(());
+        }
+        self.edit(|d| {
+            d.unpublish(name, reason);
+            Ok(())
+        })?;
+        eprintln!(
+            "unpublished {name}@{} ({}): {reason}",
+            self.disk.host, reg.agent.adapter
+        );
+        Ok(())
     }
     // Expand short names only at the local command boundary. Peer frames and
     // persisted messages always use a complete, unambiguous address.
