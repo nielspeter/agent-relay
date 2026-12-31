@@ -279,10 +279,14 @@ impl Disk {
         self.mail.push(row);
         Ok(())
     }
+    // A reply that failed before anyone read it leaves the question open.
     pub fn answer(&self, question: &Message) -> Option<&Message> {
         self.mail
             .iter()
-            .find(|m| m.answers(question))
+            .find(|m| {
+                m.answers(question)
+                    && (m.fetched || !matches!(m.status, Status::Rejected | Status::Expired))
+            })
             .map(|m| &m.message)
     }
 }

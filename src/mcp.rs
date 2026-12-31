@@ -7,8 +7,12 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::path::Path;
-use tokio::io::BufReader;
+use std::{path::Path, rc::Rc};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    sync::{Mutex, oneshot},
+    task::spawn_local,
+};
 
 const TOOLS: &[(&str, &str, &[&str])] = &[
     ("relay_agents", "List published agents", &[]),
@@ -392,16 +396,46 @@ pub async fn handle(dir: &Path, request: &Value) -> Value {
     };
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
+
+async fn respond(w: &Mutex<tokio::io::Stdout>, response: &Value) -> Result<()> {
+    write(&mut *w.lock().await, response, 32 * 1024 * 1024).await
+}
+
+// Only an ask waits for another agent. Run it beside the reader so it cannot
+// block other requests. Everything else stays in order.
 pub async fn run(dir: &Path) -> Result<()> {
     let mut r = BufReader::new(tokio::io::stdin());
-    let mut w = tokio::io::stdout();
-    use tokio::io::AsyncBufReadExt;
+    let w = Rc::new(Mutex::new(tokio::io::stdout()));
+    let mut asks: Vec<(Value, oneshot::Sender<()>)> = vec![];
     while !r.fill_buf().await?.is_empty() {
         let req: Value = read(&mut r, MAX_FRAME).await?;
-        if req.get("id").is_none() {
+        asks.retain(|(_, stop)| !stop.is_closed());
+        let Some(id) = req.get("id") else {
+            if req["method"] == "notifications/cancelled" {
+                // Dropping the sender stops the ask. See below.
+                asks.retain(|(id, _)| *id != req["params"]["requestId"]);
+            }
+            continue;
+        };
+        if req["method"] == "tools/call" && req["params"]["name"] == "relay_ask" {
+            let (stop, stopped) = oneshot::channel();
+            asks.push((id.clone(), stop));
+            let (dir, w) = (dir.to_owned(), w.clone());
+            spawn_local(async move {
+                // Closing the daemon connection leaves a later answer queued,
+                // so the adapter wakes the agent. This also covers EOF.
+                let response = tokio::select! {
+                    biased;
+                    response = handle(&dir, &req) => response,
+                    _ = stopped => return,
+                };
+                if let Err(e) = respond(&w, &response).await {
+                    eprintln!("MCP response: {e}");
+                }
+            });
             continue;
         }
-        write(&mut w, &handle(dir, &req).await, 32 * 1024 * 1024).await?;
+        respond(&w, &handle(dir, &req).await).await?;
     }
     Ok(())
 }

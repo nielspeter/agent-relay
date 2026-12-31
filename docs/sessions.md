@@ -147,7 +147,7 @@ relay send reviewer@mac 'I have pushed the fix.'
 relay inbox --sent
 ```
 
-Use `send` for a new message when you can continue working. Use `ask` when you need the answer now. Both notify the recipient. Answer either with `relay reply MESSAGE_ID 'All tests passed'`. A waiting call receives the answer directly. Otherwise Relay queues a reply notification for the original agent, even after a timeout. No second send or polling is needed. A reply ends the exchange.
+Use `send` for a new message when you can continue working. Use `ask` when you need the answer now. Both notify the recipient. Answer either with `relay reply MESSAGE_ID 'All tests passed'`. A waiting call receives the answer directly. Otherwise Relay queues a reply notification for the original agent, even after a timeout or a cancelled `relay_ask`. No second send or polling is needed. A reply ends the exchange. If it is rejected or expires before the original agent reads it, the question stays open and can be answered again.
 
 A reply notice includes `In-Reply-To`. Match it to `reply_to` in the incoming inbox row. The notice has its own `Message-ID`, which you use for the inbox lookup. A timeout does not retract the question. Check `relay inbox` if a notification is missing, especially when the receiving daemon predates reply notifications. Manual and terminal mailboxes only receive inbox entries.
 

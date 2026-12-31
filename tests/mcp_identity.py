@@ -144,6 +144,45 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                 assert "late answer" in prompt
                 sent, = json.loads(call(p,"inbox",id=old_mid,sent=True))
                 assert sent["recovered"] and sent["receipt"] == "answered"
+
+                def ask(proc, number, body):
+                    params = dict(name="relay_ask", arguments=dict(address="bob", body=body))
+                    print(json.dumps(dict(id=number, jsonrpc="2.0", method="tools/call", params=params)),
+                          file=proc.stdin, flush=True)
+                    for _ in range(100):
+                        rows = [r for r in json.loads(call(other, "inbox", bob)) if r["body"] == body]
+                        if rows:
+                            return rows[0]["id"]
+                        time.sleep(.05)
+                    raise AssertionError("question not received")
+
+                def woken_by(question, body):
+                    reply = json.loads(call(other, "reply", bob, id=question, body=body))["id"]
+                    with sock.accept()[0] as incoming:
+                        incoming.settimeout(3)
+                        prompt = json.load(incoming.makefile("rb"))["message"]["content"]
+                    assert reply in prompt and body in prompt, prompt
+
+                with client() as other:
+                    # Other requests continue during an ask, which still gets its own answer.
+                    question = ask(p, 50, "waiting")
+                    assert call(p, "whoami") == "review@fixture"
+                    call(other, "reply", bob, id=question, body="direct")
+                    response = json.loads(p.stdout.readline())
+                    assert response["id"] == 50 and response["result"]["content"][0]["text"] == "direct"
+                    # Nobody reads the result of a cancelled call, so its answer must wake the agent.
+                    question = ask(p, 51, "cancelled")
+                    print(json.dumps(dict(jsonrpc="2.0", method="notifications/cancelled",
+                                          params=dict(requestId=51))), file=p.stdin, flush=True)
+                    assert call(p, "whoami") == "review@fixture"
+                    woken_by(question, "after cancel")
+                    assert call(p, "whoami") == "review@fixture"
+                    # The same applies when the client shuts the server down.
+                    with client(CLAUDE_CODE_MESSAGING_SOCKET=str(path)) as closing:
+                        question = ask(closing, 52, "closed")
+                        closing.stdin.close()
+                        assert closing.wait(timeout=5) == 0
+                    woken_by(question, "after close")
         print("MCP per-call identity, mailbox isolation, replies, missing and conflicting contexts passed")
     finally:
         daemon.terminate()
