@@ -24,7 +24,7 @@ Replace `MESSAGE_ID` with a full ID from the results. For an agent registered th
 
 A registration belongs to a particular session. A new session using the same display name starts with **empty history** by default. To recover a previous agent, choose recovery before publishing the replacement.
 
-1. Check `relay identities` on the original host. It lists local UUIDs, names, active flags and retirement times in Unix seconds. If the original session is still active, use it when possible. A Codex thread can stay registered after its terminal closes. Only if you intend to retire it, finish active work and run `relay unregister reviewer`. This rejects pending work.
+1. Check `relay identities` on the original host. Match the name, last adapter, retained message count, last activity and last message ID prefix. Active entries come first, followed by the most recently retired ones for each name. The adapter may be unknown for older inactive entries. Use `relay --json identities` for full message IDs and Unix timestamps. Message bodies stay private. If the original session is still active, use it when possible. A Codex thread can stay registered after its terminal closes. Only if you intend to retire it, finish active work and run `relay unregister reviewer`. This rejects pending work.
 2. In the replacement session, run **one** of the commands below for your adapter. The name must be free. Recovery by name requires exactly one saved identity.
 3. Check `relay whoami` and `relay history` in the same context. Check `relay inbox` for unanswered requests. Use `relay --native` for these checks after native registration.
 

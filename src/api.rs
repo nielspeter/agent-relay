@@ -346,7 +346,10 @@ async fn dispatch(
                 "route saved; check relay peers for connection status"
             ))
         }
-        Identities => Ok(s.borrow().disk.identities.list()),
+        Identities => {
+            let c = s.borrow();
+            Ok(c.disk.identities.list(&c.disk.host, &c.disk.mail))
+        }
         History { filters, grep } => {
             let a = caller(s, &who).await?;
             s.borrow().disk.history(&a, filters, grep)

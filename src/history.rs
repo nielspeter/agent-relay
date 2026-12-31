@@ -12,6 +12,8 @@ struct Identity {
     name: String,
     sessions: BTreeSet<String>,
     retired: Option<u64>,
+    #[serde(default)]
+    adapter: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -52,6 +54,7 @@ impl Identities {
                     name: agent.name.clone(),
                     sessions: BTreeSet::new(),
                     retired: None,
+                    adapter: None,
                 },
             );
             key
@@ -62,6 +65,7 @@ impl Identities {
         }
         profile.name.clone_from(&agent.name);
         profile.retired = None;
+        profile.adapter = Some(agent.adapter.clone());
         profile.sessions.insert(agent.session.clone());
         Ok(())
     }
@@ -75,7 +79,13 @@ impl Identities {
     // Only migrate registrations whose session IDs are still in the old DB.
     // The address on a historical message never proves who owned that session.
     pub fn migrate(&mut self, agent: &Agent) -> Result<()> {
-        if self.owner(&agent.session).is_none() {
+        if let Some(p) = self
+            .0
+            .values_mut()
+            .find(|p| p.sessions.contains(&agent.session))
+        {
+            p.adapter = Some(agent.adapter.clone());
+        } else {
             self.bind(agent, false, None)?;
         }
         Ok(())
@@ -88,11 +98,41 @@ impl Identities {
         });
     }
 
-    pub fn list(&self) -> Value {
-        let mut rows: Vec<_> = self.0.iter().map(|(key,p)| {
-            json!({"id":key,"name":p.name,"active":p.retired.is_none(),"retired_at":p.retired})
-        }).collect();
-        rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    pub fn list(&self, host: &str, mail: &[Mail]) -> Value {
+        // Count only the local side of a message. The other host chooses
+        // its own session IDs, which can overlap with local ones.
+        let owners: BTreeMap<_, _> = self
+            .0
+            .iter()
+            .flat_map(|(id, p)| p.sessions.iter().map(move |sid| (sid, id)))
+            .collect();
+        let mut activity = BTreeMap::<&String, Vec<&Message>>::new();
+        let time = now();
+        for row in mail {
+            let m = &row.message;
+            if time.saturating_sub(m.created) >= RETENTION {
+                continue;
+            }
+            for (endpoint, session) in [(m.sender(), &m.src), (m.recipient(), &m.dst)] {
+                if endpoint == host
+                    && let Some(id) = owners.get(session)
+                {
+                    activity.entry(id).or_default().push(m);
+                }
+            }
+        }
+        let mut profiles: Vec<_> = self.0.iter().collect();
+        profiles.sort_by_key(|(_, p)| (&p.name, p.retired.is_some(), std::cmp::Reverse(p.retired)));
+        let mut rows = Vec::new();
+        for (key, p) in profiles {
+            let messages = activity.get(key).map(Vec::as_slice).unwrap_or_default();
+            let last = messages.iter().max_by_key(|m| m.created);
+            rows.push(json!({
+                "id":key,"name":p.name,"active":p.retired.is_none(),"retired_at":p.retired,
+                "adapter":p.adapter,"message_count":messages.len(),"last_activity":last.map(|m|m.created),
+                "last_message_id":last.map(|m|&m.id)
+            }));
+        }
         Value::Array(rows)
     }
 }

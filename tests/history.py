@@ -120,6 +120,14 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         different = run("send", "worker", "fresh identity only", token=sender)["id"]
         run("unregister", "worker")
         run("register", "worker", "--manual", "--resume", error="multiple saved identities")
+        profiles = {r["id"]:r for r in run("identities") if r["name"] == "worker"}
+        saved = profiles[worker_id]
+        assert saved["adapter"] == "manual" and saved["message_count"] == 5
+        assert saved["last_message_id"] == unanswered and saved["last_activity"] == rows[0]["created"]
+        assert sorted(p["message_count"] for p in profiles.values()) == [1, 5]
+        listing = sp.check_output([binary, "identities"], text=True, env=env)
+        assert worker_id in listing and unanswered[:8] in listing and "manual" in listing
+        assert "Sensitive" not in listing and "Sensitive" not in str(profiles)
         renamed = run("register", "review", "--manual", "--resume-id", worker_id)
         assert profile("review") == worker_id
         assert run("history", token=renamed) == rows

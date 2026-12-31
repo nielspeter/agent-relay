@@ -128,7 +128,7 @@ exec "$TEST_BINARY" peer --stdio
             return run(host, "register", name, "--manual", "--resume-id", key)
 
         def identity(host, name):
-            return next(row["id"] for row in json.loads(run(host, "identities"))
+            return next(row["id"] for row in json.loads(run(host, "--json", "identities"))
                         if row["name"] == name and row["active"])
 
         def rejected_reply(host, token, mid):

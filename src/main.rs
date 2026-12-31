@@ -224,6 +224,19 @@ fn bridge(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn age(timestamp: &Value) -> String {
+    let Some(t) = timestamp.as_u64() else {
+        return "-".into();
+    };
+    let seconds = core::now().saturating_sub(t);
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    }
+}
+
 fn render(value: Value, json: bool) {
     if json {
         println!("{value}");
@@ -231,17 +244,35 @@ fn render(value: Value, json: bool) {
     }
     match value {
         Value::String(s) => println!("{s}"),
+        Value::Array(rows) if rows.first().is_some_and(|r| r.get("retired_at").is_some()) => {
+            println!(
+                "{:16} {:9} {:9} {:>5} {:>7} {:8}  IDENTITY UUID",
+                "NAME", "ADAPTER", "RETIRED", "MSGS", "LAST", "LAST ID"
+            );
+            for row in rows {
+                let v = |k: &str| row[k].as_str().unwrap_or("-");
+                let retired = if row["active"] == true {
+                    "active".into()
+                } else {
+                    age(&row["retired_at"])
+                };
+                println!(
+                    "{:16} {:9} {:9} {:>5} {:>7} {:8.8}  {}",
+                    v("name"),
+                    v("adapter"),
+                    retired,
+                    row["message_count"],
+                    age(&row["last_activity"]),
+                    v("last_message_id"),
+                    v("id")
+                );
+            }
+        }
         Value::Array(rows) if rows.first().is_some_and(|r| r.get("preview").is_some()) => {
             println!("{:>6}  {:32}  MESSAGE", "AGE", "ID");
             for row in rows {
                 let v = |k: &str| row[k].as_str().unwrap_or("-");
-                let seconds = core::now().saturating_sub(row["created"].as_u64().unwrap_or(0));
-                let age = match seconds {
-                    0..60 => format!("{seconds}s"),
-                    60..3600 => format!("{}m", seconds / 60),
-                    3600..86400 => format!("{}h", seconds / 3600),
-                    _ => format!("{}d", seconds / 86400),
-                };
+                let age = age(&row["created"]);
                 println!(
                     "{age:>6}  {}  {} → {}  [{}]  {}",
                     v("id"),
