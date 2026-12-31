@@ -68,7 +68,7 @@ fn leader(sid: i32) -> Result<String> {
     ))
 }
 
-pub(crate) fn socket_stamp(path: &Path) -> Result<String> {
+pub(crate) fn checked_socket(path: &Path) -> Result<fs::Metadata> {
     ensure!(path.is_absolute(), "socket path must be absolute");
     let dir = fs::metadata(path.parent().context("missing socket directory")?)?;
     let socket = fs::symlink_metadata(path)?;
@@ -81,13 +81,46 @@ pub(crate) fn socket_stamp(path: &Path) -> Result<String> {
             && socket.file_type().is_socket(),
         "expected an owned socket in a user-controlled directory"
     );
-    Ok(format!(
+    Ok(socket)
+}
+
+// chmod changes ctime on a live inbox. Birth time, when the filesystem
+// supplies it, also distinguishes later reuse of the same inode.
+fn socket_stamp(socket: &fs::Metadata) -> String {
+    let birth = socket
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|t| t.as_nanos().to_string())
+        .unwrap_or_default();
+    format!("v2:{}:{}:{birth}", socket.dev(), socket.ino())
+}
+
+fn verified_stamp(path: &Path, saved: &str) -> Result<String, &'static str> {
+    let socket = checked_socket(path).map_err(|e| match e.downcast_ref::<std::io::Error>() {
+        Some(err) if err.kind() == std::io::ErrorKind::NotFound => "socket missing",
+        _ => "socket verification failed",
+    })?;
+    let current = socket_stamp(&socket);
+    if saved == current {
+        return Ok(current);
+    }
+    if saved.starts_with("v2:") {
+        return Err("socket replaced");
+    }
+    // Older daemons and clients recorded ctime. Only upgrade an exact
+    // match, since the original birth time is unknown.
+    let legacy = format!(
         "{}-{}-{}-{}",
         socket.dev(),
         socket.ino(),
         socket.ctime(),
         socket.ctime_nsec()
-    ))
+    );
+    if saved != legacy {
+        return Err("legacy socket identity changed");
+    }
+    Ok(current)
 }
 
 impl Session {
@@ -119,7 +152,7 @@ impl Session {
         if let Some(raw) = claude {
             let raw = raw.to_str().context("invalid Claude socket path")?;
             let path = PathBuf::from(raw.strip_prefix("uds:").unwrap_or(raw));
-            let stamp = socket_stamp(&path).context("cannot verify Claude inbox")?;
+            let stamp = socket_stamp(&checked_socket(&path).context("cannot verify Claude inbox")?);
             return Ok(Self::Claude { path, stamp });
         }
         // SAFETY: getsid(0) queries the current process's session.
@@ -134,16 +167,26 @@ impl Session {
         })
     }
 
-    fn valid_binding(&self) -> bool {
+    pub(crate) fn verified(&self) -> Result<Self, &'static str> {
         match self {
-            Self::Codex { thread } => codex::valid_thread(thread),
-            Self::Claude { path, stamp } => socket_stamp(path).is_ok_and(|s| s == *stamp),
-            Self::Terminal { sid, stamp } => *sid > 0 && leader(*sid).is_ok_and(|s| s == *stamp),
+            Self::Codex { thread } if !codex::valid_thread(thread) => Err("invalid thread"),
+            Self::Terminal { sid, stamp }
+                if *sid <= 0 || !leader(*sid).is_ok_and(|s| s == *stamp) =>
+            {
+                Err("terminal session ended")
+            }
+            Self::Claude { path, stamp } => Ok(Self::Claude {
+                path: path.clone(),
+                stamp: verified_stamp(path, stamp)?,
+            }),
+            _ => Ok(self.clone()),
         }
     }
 
     pub async fn register(&self, name: String) -> Result<Registration> {
-        ensure!(self.valid_binding(), "session is no longer available");
+        let session = self
+            .verified()
+            .map_err(|reason| anyhow::anyhow!("session is no longer available: {reason}"))?;
         let adapter = match self {
             Self::Codex { .. } => {
                 codex::check_cli().await?;
@@ -160,7 +203,7 @@ impl Session {
                 provider: adapter.into(),
                 state: self.state().into(),
             },
-            binding: serde_json::to_string(self)?,
+            binding: serde_json::to_string(&session)?,
         })
     }
 
@@ -172,22 +215,14 @@ impl Session {
             "available"
         }
     }
-
-    pub fn matches(&self, r: &Registration) -> bool {
-        matches!(r.agent.adapter.as_str(), "terminal" | "claude" | "codex")
-            && serde_json::from_str::<Self>(&r.binding).is_ok_and(|s| s == *self)
-            && self.valid_binding()
-    }
 }
 
 async fn reconcile(s: &Shared, mut r: Registration) -> Result<()> {
     let session: Session = serde_json::from_str(&r.binding)?;
-    if !session.valid_binding() {
-        return s.borrow_mut().edit(|d| {
-            d.unpublish(&r.agent.name);
-            Ok(())
-        });
-    }
+    let session = match session.verified() {
+        Ok(session) => session,
+        Err(reason) => return s.borrow_mut().unpublish(&r, reason),
+    };
     if r.agent.state == "unavailable" {
         r.agent.state = session.state().into();
         s.borrow_mut().edit(|d| {
@@ -226,18 +261,18 @@ async fn reconcile(s: &Shared, mut r: Registration) -> Result<()> {
             ) =>
         {
             // A crashed process can leave its socket file behind.
-            return s.borrow_mut().edit(|d| {
-                if d.regs.get(&r.agent.name) == Some(&r) {
-                    d.unpublish(&r.agent.name);
-                }
-                Ok(())
-            });
+            let reason = if e.kind() == std::io::ErrorKind::NotFound {
+                "socket missing"
+            } else {
+                "socket closed"
+            };
+            return s.borrow_mut().unpublish(&r, reason);
         }
         Err(e) => return Err(e.into()),
     };
     // SAFETY: geteuid has no arguments or preconditions.
     ensure!(
-        stream.peer_cred()?.uid() == unsafe { libc::geteuid() } && session.valid_binding(),
+        stream.peer_cred()?.uid() == unsafe { libc::geteuid() } && session.verified().is_ok(),
         "Claude socket changed"
     );
     delivery::submit(s, &r, m, async {
@@ -318,5 +353,28 @@ pub async fn run(s: Shared) {
             next_check = tokio::time::Instant::now() + Duration::from_secs(5);
         }
         sleep(Duration::from_secs(2)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+    #[test]
+    fn upgrade_requires_the_complete_legacy_socket_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("inbox");
+        let _listener = UnixListener::bind(&path).unwrap();
+        let meta = checked_socket(&path).unwrap();
+        let prefix = format!("{}-{}-{}", meta.dev(), meta.ino(), meta.ctime());
+        let legacy = format!("{prefix}-{}", meta.ctime_nsec());
+        let stale = format!("{prefix}-{}", meta.ctime_nsec() ^ 1);
+        let current = verified_stamp(&path, &legacy).unwrap();
+        assert_ne!(legacy, current);
+        assert!(verified_stamp(&path, &stale).is_err());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(verified_stamp(&path, &current).is_err());
     }
 }

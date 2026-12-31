@@ -424,12 +424,8 @@ async fn adapter_holds_replaced_target() {
     .await
     .unwrap();
     assert_eq!(r["status"], "queued");
-    s.borrow_mut()
-        .edit(|d| {
-            d.unpublish("receiver");
-            Ok(())
-        })
-        .unwrap();
+    let reg = s.borrow().disk.regs["receiver"].clone();
+    s.borrow_mut().unpublish(&reg, "pane missing").unwrap();
     assert_eq!(s.borrow().disk.mail[0].status, Status::Rejected);
 }
 

@@ -6,6 +6,17 @@ use std::collections::BTreeSet;
 fn diagnose(c: &Core, target: &str, loaded: Option<&BTreeSet<String>>) -> Value {
     let address = match c.qualify(target) {
         Ok(address) => address,
+        // A retired name must never hide an ambiguous live route.
+        Err(_)
+            if valid(target)
+                && !c
+                    .links
+                    .values()
+                    .any(|l| l.ready && l.agents.contains_key(target))
+                && c.disk.identities.removal(target).is_some() =>
+        {
+            format!("{target}@{}", c.disk.host)
+        }
         Err(e) => {
             return json!({"issue":e.to_string(),"hint":"Check relay agents and use a full address."});
         }
@@ -20,6 +31,13 @@ fn diagnose(c: &Core, target: &str, loaded: Option<&BTreeSet<String>>) -> Value 
         }
     }
     let Ok(mut a) = c.resolve(&address) else {
+        if host == c.disk.host
+            && !c.disk.regs.contains_key(name)
+            && let Some((at, reason)) = c.disk.identities.removal(name)
+        {
+            return json!({"address":address,"issue":"agent unpublished","reason":reason,
+                "removed_at":at,"hint":"Check relay whoami in the intended session."});
+        }
         let issue = if host == c.disk.host && c.disk.regs.contains_key(name) {
             "local session unavailable"
         } else {

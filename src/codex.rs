@@ -123,7 +123,7 @@ async fn connect(path: &Path) -> Result<Socket> {
         "unsafe Codex control path"
     );
     let resolved = path.canonicalize()?;
-    crate::session::socket_stamp(&resolved)?;
+    crate::session::checked_socket(&resolved)?;
     let socket = UnixStream::connect(resolved).await?;
     ensure!(socket.peer_cred()?.uid() == uid, "wrong Codex socket owner");
     let (mut ws, _) = client_async("ws://localhost/", socket).await?;

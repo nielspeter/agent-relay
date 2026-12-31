@@ -183,6 +183,12 @@ pub fn duration(raw: &str) -> Result<Duration> {
 }
 
 async fn caller(s: &Shared, who: &Caller) -> Result<Agent> {
+    let native = who
+        .session
+        .as_ref()
+        .and_then(|s| s.verified().ok())
+        .map(|s| serde_json::to_string(&s))
+        .transpose()?;
     let reg = s
         .borrow()
         .disk
@@ -193,10 +199,8 @@ async fn caller(s: &Shared, who: &Caller) -> Result<Agent> {
             None if who.pane.is_some() => {
                 r.agent.adapter == "herdr" && herdr::pane(r) == who.pane.as_deref()
             }
-            None => who
-                .session
-                .as_ref()
-                .is_some_and(|session| session.matches(r)),
+            None => matches!(r.agent.adapter.as_str(), "terminal" | "claude" | "codex")
+                && native.as_ref() == Some(&r.binding),
         })
         .cloned()
         .context(match (&who.token, &who.pane) {
@@ -438,11 +442,9 @@ async fn dispatch(
             }
         }
         Unregister { name } => {
-            s.borrow_mut().edit(|d| {
-                ensure!(d.regs.contains_key(&name), "unknown agent");
-                d.unpublish(&name);
-                Ok(())
-            })?;
+            let mut c = s.borrow_mut();
+            let reg = c.disk.regs.get(&name).context("unknown agent")?.clone();
+            c.unpublish(&reg, "explicit unregister")?;
             Ok(json!("unpublished"))
         }
         Whoami => Ok(json!(format!("{}@{host}", caller(s, &who).await?.name))),
