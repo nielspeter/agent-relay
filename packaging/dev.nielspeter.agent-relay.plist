@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>dev.remote-a2a.relay</string>
+  <key>Label</key><string>dev.nielspeter.agent-relay</string>
   <key>ProgramArguments</key>
   <array>
     <string>__HOME__/.local/bin/relay</string>
@@ -15,6 +15,6 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/remote-a2a.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-relay.log</string>
 </dict>
 </plist>

@@ -80,6 +80,7 @@ enum Frame {
 }
 fn proof(key: &str, first: &Hello, second: &Hello) -> Result<Hmac<Sha256>> {
     let mut mac = Hmac::<Sha256>::new_from_slice(&hex::decode(key)?)?;
+    // Protocol v1 domain separator. Changing it would break existing peer links.
     mac.update(b"remote-a2a/1 peer proof\0");
     mac.update(&serde_json::to_vec(&(first, second))?);
     Ok(mac)

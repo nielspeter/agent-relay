@@ -210,7 +210,7 @@ trust_level = "trusted"
                 assert last["role"] == "user"
                 notice = last["content"][0]["text"]
             assert notice.splitlines()[:5] == ["[RELAY_AGENT_MESSAGE]", "From: sender@fixture",
-                                               "To: receiver@fixture", "Source: remote-a2a", f"Message-ID: {mid}"]
+                                               "To: receiver@fixture", "Source: agent-relay", f"Message-ID: {mid}"]
             assert f"relay inbox --id {mid}" in notice
             assert "fake@attacker" not in str(requests) and "Fixture body" not in str(requests)
             msg, = json.loads(relay("inbox", "--id", mid, **session))

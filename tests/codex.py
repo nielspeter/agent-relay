@@ -91,7 +91,7 @@ test ! -e "$HOME/fail"
         target, line, end = (root / "notices").read_text().split("\0")
         assert target == thread and not end and f"relay inbox --id {mid}" in line
         assert line.splitlines()[:5] == ["[RELAY_AGENT_MESSAGE]", "From: sender@fixture",
-                                         "To: review@fixture", "Source: remote-a2a", f"Message-ID: {mid}"]
+                                         "To: review@fixture", "Source: agent-relay", f"Message-ID: {mid}"]
         assert "Private" not in line and "fake@attacker" not in line
         assert not json.loads(run("inbox", "--id", mid, client=sender))
         row, = json.loads(run("inbox", "--id", mid, client=session))

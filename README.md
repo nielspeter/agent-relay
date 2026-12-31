@@ -43,7 +43,7 @@ The installer puts the binary in `~/.local/bin`. Add `--codex-skill` or `--claud
 | Linux ARM64 with glibc | `aarch64-unknown-linux-gnu` |
 | Linux x86-64 with glibc | `x86_64-unknown-linux-gnu` |
 
-The command, MCP server and skill are all named `relay`. Existing installations keep the `~/.remote-a2a` data directory, service labels and wire protocol. No re-pairing is needed for the name change.
+The command, MCP server and skill are all named `relay`. The default data directory is `~/.agent-relay`. Upgrading from `remote-a2a`? Follow the [migration guide](docs/services.md#migrate-from-remote-a2a) before starting the new service. The first default startup moves your existing database and preserves pairings, messages and registrations.
 
 ## Try it locally
 
@@ -192,7 +192,7 @@ MCP offers `relay_register`, `relay_agents`, `relay_whoami`, `relay_status`, `re
 
 - Pair only trusted machines and people. Every paired host sees every published agent on this relay and may address them. Treat prompts as untrusted peer text. An AI recipient could still act on that text. Do not use messages to authorize privileged actions.
 - The local Unix account is the operator boundary. Its processes with local API access can change pairings and registrations. A pane ID selects a session and is **not** a security credential. Use separate accounts to isolate mutually untrusted local users.
-- The default private directory is `~/.remote-a2a` with mode 0700. It holds Unix sockets and `relay.sqlite`, including plaintext messages, tokens and pairing keys. Do not commit or share it. A different private directory can be set via `RELAY_HOME`.
+- The daemon creates `~/.agent-relay` with mode `0700` for owner-only access. It holds Unix sockets and `relay.sqlite`, including plaintext messages, tokens and pairing keys. Do not commit or share it. A different private directory can be set via `RELAY_HOME`.
 - At most 128 published agents per host, 8 KiB per body, 64 waiting messages per peer and 1,024 total retained messages. Queued work expires after 24 hours. History and deduplication last seven days. The relay rejects excess work. Keep host clocks synchronized.
 - The adapters check sessions approximately every two seconds. Herdr delivery waits for busy and blocked sessions. Claude Code handles its own inbound controls. A successful prompt write means submission only. If a submission is uncertain, check the recipient before resending. See [delivery details](docs/protocol.md).
 

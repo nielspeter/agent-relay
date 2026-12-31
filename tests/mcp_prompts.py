@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as work:
     out = sp.check_output([binary, "mcp"], env=dict(HOME=work, PATH="/usr/bin:/bin"),
                           text=True, input=wire, timeout=10)
     replies = list(map(json.loads, out.splitlines()))
-    assert not (Path(work) / ".remote-a2a/relay.sqlite").exists()
+    assert not (Path(work) / ".agent-relay/relay.sqlite").exists()
 
 assert [r["id"] for r in replies] == list(range(len(requests)))
 assert replies[0]["result"]["serverInfo"]["name"] == "relay"

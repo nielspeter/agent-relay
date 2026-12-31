@@ -20,7 +20,7 @@ cp tests/mcp_prompts.py tests/mcp_identity.py tests/mcp_clients.py tests/install
 cp skills/relay/SKILL.md "$dest/skills/relay/"
 cp docs/addressing.md docs/protocol.md docs/services.md docs/sessions.md docs/testing.md "$dest/docs/"
 cp scripts/plugin.sh scripts/install.sh "$dest/scripts/"
-cp packaging/remote-a2a.service packaging/dev.remote-a2a.relay.plist "$dest/packaging/"
+cp packaging/agent-relay.service packaging/dev.nielspeter.agent-relay.plist "$dest/packaging/"
 cd "$stage"
 COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
 if command -v sha256sum >/dev/null; then

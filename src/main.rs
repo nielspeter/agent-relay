@@ -15,7 +15,7 @@ use clap::{Parser, Subcommand};
 use serde_json::Value;
 use std::{
     fs,
-    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 use tokio::{
@@ -74,13 +74,19 @@ enum Cmd {
     Api(Action),
 }
 
+fn custom_home() -> Option<PathBuf> {
+    std::env::var_os("RELAY_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
 fn home() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("RELAY_HOME") {
-        return Ok(dir.into());
+    if let Some(dir) = custom_home() {
+        return Ok(dir);
     }
     Ok(
         PathBuf::from(std::env::var_os("HOME").context("set HOME or RELAY_HOME")?)
-            .join(".remote-a2a"),
+            .join(".agent-relay"),
     )
 }
 
@@ -96,20 +102,55 @@ fn bind(path: &Path) -> Result<UnixListener> {
     UnixListener::bind(path).with_context(|| format!("bind local socket {}", path.display()))
 }
 
-async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+fn lock_home(dir: &Path) -> Result<fs::File> {
     let md = fs::symlink_metadata(dir)?;
     // SAFETY: geteuid has no arguments or preconditions.
     ensure!(
         md.is_dir() && md.uid() == unsafe { libc::geteuid() } && md.mode() & 0o077 == 0,
-        "RELAY_HOME must be a private directory (chmod 700)"
+        "{} must be a private directory (chmod 700)",
+        dir.display()
     );
-    let lock = fs::File::create(dir.join("lock"))?;
+    let lock = fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join("lock"))?;
     lock.try_lock()
-        .context("another relay owns this directory")?;
+        .context("another relay owns this directory. Stop it before upgrading")?;
+    Ok(lock)
+}
+
+// Only daemon startup may migrate the default home. Keep the same lock across
+// the rename so a running relay cannot be moved out from under its clients.
+fn prepare_home(dir: &Path, default_home: bool) -> Result<fs::File> {
+    if default_home {
+        let old = dir.with_file_name(".remote-a2a");
+        if old.is_symlink() || old.try_exists()? {
+            ensure!(
+                !dir.is_symlink() && !dir.try_exists()?,
+                "both ~/.remote-a2a and ~/.agent-relay exist. Select one with RELAY_HOME or move the unused directory aside"
+            );
+            let lock = lock_home(&old)?;
+            ensure!(
+                fs::symlink_metadata(old.join("relay.sqlite"))
+                    .is_ok_and(|m| m.is_file() && m.len() > 0),
+                "expected an existing relay.sqlite in ~/.remote-a2a. Check the directory before migrating"
+            );
+            fs::rename(&old, dir).context("could not move ~/.remote-a2a to ~/.agent-relay")?;
+            eprintln!("Moved ~/.remote-a2a to ~/.agent-relay");
+            return Ok(lock);
+        }
+    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    lock_home(dir)
+}
+
+async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> Result<()> {
+    let _lock = prepare_home(dir, custom_home().is_none())?;
     let api = bind(&dir.join("api.sock"))?;
     let peer = bind(&dir.join("peer.sock"))?;
     let s = core::Core::open(&dir.join("relay.sqlite"), host)?;

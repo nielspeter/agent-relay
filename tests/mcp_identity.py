@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
     daemon = sp.Popen([binary, "start", "--host", "fixture"], env=env)
     try:
         for _ in range(100):
-            if (root / ".remote-a2a/api.sock").is_socket():
+            if (root / ".agent-relay/api.sock").is_socket():
                 break
             time.sleep(.05)
         with client() as p:
