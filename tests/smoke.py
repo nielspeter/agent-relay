@@ -124,6 +124,11 @@ exec "$TEST_BINARY" peer --stdio
         stop(remote)
         until(lambda: "bob@linux" not in run(mac, "agents"))
         assert json.loads(run(mac, "doctor", "bob@linux"))["target"]["issue"] == "peer disconnected"
+        # Historical lookups continue locally while the other daemon is down.
+        histories = json.loads(run(mac, "--json", "history", "--with", "bob@linux", token=alice))
+        assert {r["direction"] for r in histories} == {"sent", "received"}
+        assert json.loads(run(mac, "read", msg["id"], token=alice))["body"] == "ping"
+        assert json.loads(run(mac, "--json", "search", "PONG", "--with", "bob", token=alice))[0]["reply_to"] == msg["id"]
         start(linux, "linux")
         until(lambda: "bob@linux" in run(mac, "agents"))
         assert receipt(check) == "received" and receipt(msg["id"]) == "answered"

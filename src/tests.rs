@@ -33,6 +33,8 @@ async fn reg(s: &Shared, name: &str) -> String {
         s,
         "",
         Action::Register {
+            resume: false,
+            resume_id: None,
             name: Some(name.into()),
             manual: true,
             pane: None,
@@ -475,6 +477,8 @@ async fn simulated_herdr_readiness_failure_and_replacement() {
         &s,
         "",
         Action::Register {
+            resume: false,
+            resume_id: None,
             name: None,
             manual: false,
             pane: Some("w1:p1".into()),
@@ -805,4 +809,92 @@ fn legacy_mail_row_without_fetch_marker_is_accepted() {
     .unwrap();
     assert!(!row.fetched);
     assert_eq!(row.status, Status::Submitted);
+}
+
+#[tokio::test]
+async fn local_history_checks_sides_and_historical_addresses_even_when_offline() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let token = reg(&s, "alice").await;
+    reg(&s, "other").await;
+    let sent = call(
+        &s,
+        &token,
+        Action::Send {
+            address: "other".into(),
+            body: "first".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let first = sent["id"].as_str().unwrap();
+    s.borrow_mut()
+        .edit(|d| {
+            let mut row = d.mail[0].clone();
+            row.message.id = core::id();
+            row.message.to = "other@away".into();
+            row.message.dst = core::id();
+            row.message.created -= 3600;
+            row.message.body = "offline".into();
+            d.mail.push(row.clone());
+            // A remote source chooses its own session ID, even one equal to Alice's.
+            row.message.id = core::id();
+            row.message.from = "other@away".into();
+            row.message.to = "other@home".into();
+            row.message.dst = d.regs["other"].agent.session.clone();
+            row.message.body = "unrelated".into();
+            d.mail.push(row);
+            Ok(())
+        })
+        .unwrap();
+    let query = |args: Value| Action::History {
+        filters: serde_json::from_value(args).unwrap(),
+        grep: None,
+    };
+    let rows = call(&s, &token, query(json!({}))).await.unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["id"], first);
+    assert_eq!(rows[1]["preview"], "offline");
+    assert!(
+        call(&s, &token, query(json!({"with":"other"})))
+            .await
+            .is_err()
+    );
+    let rows = call(&s, &token, query(json!({"with":"other@away","since":"5m"})))
+        .await
+        .unwrap();
+    assert_eq!(rows, json!([]));
+    let rows = call(&s, &token, query(json!({"since":"10m"})))
+        .await
+        .unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+
+    // Duplicated IDs must not cause a full read of an arbitrary body.
+    s.borrow_mut()
+        .edit(|d| {
+            d.mail[1].message.id = first.to_string();
+            Ok(())
+        })
+        .unwrap();
+    let read = || Action::Read {
+        id: first.to_owned(),
+    };
+    assert!(call(&s, &token, read()).await.is_err());
+    s.borrow_mut()
+        .edit(|d| {
+            for row in &mut d.mail {
+                row.message.created -= core::RETENTION;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(call(&s, &token, read()).await.is_err());
+    assert_eq!(call(&s, &token, query(json!({}))).await.unwrap(), json!([]));
+    s.borrow_mut()
+        .edit(|d| {
+            d.expire();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(call(&s, &token, query(json!({}))).await.unwrap(), json!([]));
 }

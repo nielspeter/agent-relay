@@ -4,6 +4,7 @@ mod core;
 mod delivery;
 mod doctor;
 mod herdr;
+mod history;
 mod link;
 mod mcp;
 mod network;
@@ -35,6 +36,7 @@ use tokio::{
   relay agents                    List available recipients
   relay doctor reviewer@mac       Diagnose a delivery route
   relay ask reviewer@mac 'Ready?' Ask and wait for a reply
+  relay history --with reviewer   Preview recent sent and received messages
   relay inbox                     Check received messages
 
 Use relay register -h for automatic detection or relay skill for the agent guide."
@@ -229,6 +231,27 @@ fn render(value: Value, json: bool) {
     }
     match value {
         Value::String(s) => println!("{s}"),
+        Value::Array(rows) if rows.first().is_some_and(|r| r.get("preview").is_some()) => {
+            println!("{:>6}  {:32}  MESSAGE", "AGE", "ID");
+            for row in rows {
+                let v = |k: &str| row[k].as_str().unwrap_or("-");
+                let seconds = core::now().saturating_sub(row["created"].as_u64().unwrap_or(0));
+                let age = match seconds {
+                    0..60 => format!("{seconds}s"),
+                    60..3600 => format!("{}m", seconds / 60),
+                    3600..86400 => format!("{}h", seconds / 3600),
+                    _ => format!("{}d", seconds / 86400),
+                };
+                println!(
+                    "{age:>6}  {}  {} → {}  [{}]  {}",
+                    v("id"),
+                    v("from"),
+                    v("to"),
+                    v("receipt"),
+                    v("preview")
+                );
+            }
+        }
         Value::Array(rows) if rows.first().is_some_and(|r| r.get("address").is_some()) => {
             println!("{:30} {:14} {:12} STATE", "ADDRESS", "PROVIDER", "ADAPTER");
             for r in rows {
@@ -265,6 +288,9 @@ async fn main() -> Result<()> {
                                 | Action::Ask { .. }
                                 | Action::Reply { .. }
                                 | Action::Inbox { .. }
+                                | Action::History { .. }
+                                | Action::Search { .. }
+                                | Action::Read { .. }
                         )
                     ),
                     "--native requires a session command without --manual or --pane"

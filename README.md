@@ -99,7 +99,20 @@ The commands below assume both accounts belong to you. Substitute your own SSH c
 
 Ask Claude on the Mac to run `relay register reviewer` and Codex on Linux to run `relay register backend` in their respective shell tools. In the Linux session, try the question at the top of this page. You can omit `@macbook` when the name is unique.
 
-Alternatively, configure [MCP](docs/sessions.md#mcp-setup) and install the [optional skill](docs/sessions.md#optional-agent-skill). In Codex type `$relay agents`. In Claude Code type `/relay agents`. Use `relay_whoami` to check the native sender. After restarting Claude, register the new inbox if needed.
+Alternatively, configure [MCP](docs/sessions.md#mcp-setup) and install the [optional skill](docs/sessions.md#optional-agent-skill). In Codex type `$relay agents`. In Claude Code type `/relay agents`. Use `relay_whoami` to check the native sender. After restarting Claude, check your identity before registering a new inbox.
+
+## Catch up after a reset
+
+The registered agent can search both sides of its conversations locally, even while the other host is offline.
+
+```sh
+relay whoami
+relay history --with reviewer@macbook --since 1d
+relay search "release checklist"
+relay read MESSAGE_ID
+```
+
+If your session is still registered after compaction, just ask it to catch up. With the optional skill, try `$relay catchup` in Codex or `/relay catchup` in Claude Code. A replacement session can recover a retired identity with `relay register backend --resume`. A plain registration starts empty even when the name matches. See [history and recovery](docs/history.md) for native MCP sessions, name conflicts and retention.
 
 ## Publish two existing Herdr agents
 
@@ -186,7 +199,7 @@ The relay automatically connects paired, online nodes. An explicit outgoing SSH 
 - **Herdr plugin** — Review `herdr-plugin.toml` and `scripts/plugin.sh`, then run `herdr plugin link "$PWD"` from the extracted directory or source checkout. Keep this directory in place. The optional plugin offers a directory overlay and a publish action that uses the workspace name. It never starts a detached relay. See [Herdr plugin lifecycle](https://herdr.dev/tui/docs/plugins/).
 - **Background startup** — See [user service setup](docs/services.md). No service or plugin is installed by the executable.
 
-MCP offers `relay_register`, `relay_agents`, `relay_whoami`, `relay_status`, `relay_send`, `relay_ask`, `relay_reply` and `relay_inbox`. The server does not expose trust changes, registration of another session, removal, arbitrary programs or raw pane input. Live prompt delivery uses Herdr or the standalone Claude and Codex adapters independently of MCP.
+MCP offers `relay_register`, `relay_agents`, `relay_whoami`, `relay_status`, `relay_send`, `relay_ask`, `relay_reply`, `relay_inbox`, `relay_history`, `relay_search` and `relay_read`. The server does not expose trust changes, registration of another session, removal, arbitrary programs or raw pane input. Live prompt delivery uses Herdr or the standalone Claude and Codex adapters independently of MCP.
 
 ## Boundaries and storage
 

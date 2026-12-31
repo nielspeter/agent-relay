@@ -1,6 +1,6 @@
 id = "agent.relay"
 name = "Agent Relay"
-version = "0.1.11"
+version = "0.2.0"
 min_herdr_version = "0.9.5"
 description = "Inspect relay peers and publish a named agent to paired hosts"
 platforms = ["linux", "macos"]

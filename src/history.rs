@@ -1,0 +1,299 @@
+//! Only a local registration can access its history. Neither durable identities
+//! nor prior session IDs are ever advertised to peers or used to route messages.
+use crate::core::{Agent, Disk, Mail, Message, RETENTION, now, uid, valid};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Identity {
+    name: String,
+    sessions: BTreeSet<String>,
+    retired: Option<u64>,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Identities(BTreeMap<String, Identity>);
+
+impl Identities {
+    fn owner(&self, session: &str) -> Option<&Identity> {
+        self.0.values().find(|p| p.sessions.contains(session))
+    }
+
+    pub fn bind(&mut self, agent: &Agent, resume: bool, selected: Option<&str>) -> Result<()> {
+        ensure!(
+            self.owner(&agent.session).is_none(),
+            "session already bound"
+        );
+        let key = if let Some(key) = selected {
+            Uuid::parse_str(key)
+                .context("invalid identity UUID")?
+                .to_string()
+        } else if resume {
+            let mut candidates = self.0.iter().filter(|(_, p)| p.name == agent.name);
+            let (key, _) = candidates
+                .next()
+                .context("no saved identity for this name")?;
+            ensure!(
+                candidates.next().is_none(),
+                "multiple saved identities. Use relay identities and --resume-id UUID"
+            );
+            key.clone()
+        } else {
+            // Keep the index bounded even with repeated empty registrations.
+            ensure!(self.0.len() < 4096, "identity history full");
+            let key = Uuid::new_v4().to_string();
+            self.0.insert(
+                key.clone(),
+                Identity {
+                    name: agent.name.clone(),
+                    sessions: BTreeSet::new(),
+                    retired: None,
+                },
+            );
+            key
+        };
+        let profile = self.0.get_mut(&key).context("unknown identity")?;
+        if resume || selected.is_some() {
+            ensure!(profile.retired.is_some(), "identity still registered");
+        }
+        profile.name.clone_from(&agent.name);
+        profile.retired = None;
+        profile.sessions.insert(agent.session.clone());
+        Ok(())
+    }
+
+    pub fn retire(&mut self, session: &str) {
+        if let Some(p) = self.0.values_mut().find(|p| p.sessions.contains(session)) {
+            p.retired = Some(now());
+        }
+    }
+
+    // Only migrate registrations whose session IDs are still in the old DB.
+    // The address on a historical message never proves who owned that session.
+    pub fn migrate(&mut self, agent: &Agent) -> Result<()> {
+        if self.owner(&agent.session).is_none() {
+            self.bind(agent, false, None)?;
+        }
+        Ok(())
+    }
+
+    pub fn prune(&mut self, keep: &BTreeSet<&str>, time: u64) {
+        self.0.retain(|_, p| {
+            p.sessions.retain(|sid| keep.contains(sid.as_str()));
+            !p.sessions.is_empty() || p.retired.is_none_or(|t| time.saturating_sub(t) < RETENTION)
+        });
+    }
+
+    pub fn list(&self) -> Value {
+        let mut rows: Vec<_> = self.0.iter().map(|(key,p)| {
+            json!({"id":key,"name":p.name,"active":p.retired.is_none(),"retired_at":p.retired})
+        }).collect();
+        rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        Value::Array(rows)
+    }
+}
+
+#[derive(clap::Args, Serialize, Deserialize)]
+pub struct Filters {
+    /// Match a peer by historical name or exact name@host, including offline peers.
+    #[arg(long)]
+    pub with: Option<String>,
+    /// Look back a duration, for example 30m, 12h or 7d.
+    #[arg(long)]
+    pub since: Option<String>,
+    /// Number of previews to return, from 1 to 100.
+    #[arg(long, default_value_t = 20)]
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+    /// Skip this many matches, starting with the newest.
+    #[arg(long, default_value_t = 0)]
+    #[serde(default)]
+    pub offset: usize,
+}
+fn default_limit() -> usize {
+    20
+}
+
+fn lookback(value: &str) -> Result<u64> {
+    let (digits, scale) = match value.as_bytes().last() {
+        Some(b's') => (&value[..value.len() - 1], 1),
+        Some(b'm') => (&value[..value.len() - 1], 60),
+        Some(b'h') => (&value[..value.len() - 1], 3600),
+        Some(b'd') => (&value[..value.len() - 1], 86400),
+        _ => bail!("expected a duration such as 30m, 12h or 7d"),
+    };
+    ensure!(
+        digits.bytes().all(|d| d.is_ascii_digit()),
+        "invalid history duration"
+    );
+    let seconds = digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(scale));
+    seconds
+        .filter(|s| *s > 0)
+        .context("invalid history duration")
+}
+
+impl Filters {
+    pub fn cutoff(&self) -> Result<u64> {
+        ensure!((1..=100).contains(&self.limit), "limit must be 1 to 100");
+        if let Some(peer) = self.with.as_deref() {
+            ensure!(
+                match peer.split_once('@') {
+                    Some((name, host)) => valid(name) && valid(host),
+                    None => valid(peer),
+                },
+                "expected name or name@host"
+            );
+        }
+        Ok(self
+            .since
+            .as_deref()
+            .map(lookback)
+            .transpose()?
+            .map(|s| now().saturating_sub(s))
+            .unwrap_or(0))
+    }
+}
+
+impl Disk {
+    pub fn receipt(&self, mail: &Mail) -> Value {
+        if self.answer(&mail.message).is_some() {
+            json!("answered")
+        } else if mail.fetched {
+            json!("received")
+        } else {
+            json!(mail.status)
+        }
+    }
+
+    fn owned<'a>(
+        &'a self,
+        caller: &Agent,
+    ) -> Result<impl DoubleEndedIterator<Item = (&'a Mail, bool)> + 'a> {
+        ensure!(
+            self.available(&caller.name) == Some(caller),
+            "registration changed"
+        );
+        let owner = self
+            .identities
+            .owner(&caller.session)
+            .context("no local identity")?;
+        let time = now();
+        Ok(self.mail.iter().filter_map(move |row| {
+            let m = &row.message;
+            if time.saturating_sub(m.created) >= RETENTION {
+                return None;
+            }
+            // Peer-chosen session IDs must never confer local history access.
+            if m.sender() == self.host && owner.sessions.contains(&m.src) {
+                Some((row, true))
+            } else if m.recipient() == self.host && owner.sessions.contains(&m.dst) {
+                Some((row, false))
+            } else {
+                None
+            }
+        }))
+    }
+
+    fn history_row(&self, row: &Mail, sent: bool, full: bool) -> Value {
+        let m = &row.message;
+        let mut value = json!({
+            "id":m.id, "from":m.from, "to":m.to, "created":m.created,
+            "direction": if sent {"sent"} else {"received"},
+            "status":row.status, "receipt":self.receipt(row),
+            "asked":m.asked, "reply_to":m.reply_to,
+        });
+        if full {
+            value["body"] = json!(m.body);
+        } else {
+            let mut preview: String = m
+                .body
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect();
+            if preview.len() < m.body.len() {
+                preview.push('…');
+            }
+            value["preview"] = json!(preview);
+        }
+        value
+    }
+
+    pub fn history(
+        &self,
+        caller: &Agent,
+        filters: Filters,
+        query: Option<String>,
+    ) -> Result<Value> {
+        let cutoff = filters.cutoff()?;
+        let needle = if let Some(q) = query {
+            ensure!(
+                !q.trim().is_empty() && q.len() <= 8192,
+                "expected 1–8192 bytes of search text"
+            );
+            Some(q.to_lowercase())
+        } else {
+            None
+        };
+        let mut owned: Vec<_> = self.owned(caller)?.rev().collect();
+        fn peer(m: &Message, sent: bool) -> &str {
+            if sent { &m.to } else { &m.from }
+        }
+        if let Some(address) = filters.with {
+            let target = if address.contains('@') {
+                address
+            } else {
+                let matches: BTreeSet<_> = owned
+                    .iter()
+                    .map(|(row, sent)| peer(&row.message, *sent))
+                    .filter(|addr| {
+                        addr.split_once('@')
+                            .is_some_and(|(name, _)| name == address)
+                    })
+                    .collect();
+                ensure!(
+                    matches.len() <= 1,
+                    "ambiguous historical peer. Use name@host"
+                );
+                let Some(addr) = matches.first() else {
+                    return Ok(json!([]));
+                };
+                addr.to_string()
+            };
+            owned.retain(|(row, sent)| peer(&row.message, *sent) == target);
+        }
+        owned.retain(|(row, _)| {
+            row.message.created >= cutoff
+                && needle
+                    .as_ref()
+                    .is_none_or(|q| row.message.body.to_lowercase().contains(q))
+        });
+        // Stable sort preserves reverse insertion order within each second.
+        owned.sort_by_key(|(row, _)| std::cmp::Reverse(row.message.created));
+        Ok(Value::Array(
+            owned
+                .into_iter()
+                .skip(filters.offset)
+                .take(filters.limit)
+                .map(|(row, sent)| self.history_row(row, sent, false))
+                .collect(),
+        ))
+    }
+
+    pub fn read_history(&self, caller: &Agent, id: &str) -> Result<Value> {
+        ensure!(uid(id), "expected a message ID");
+        let mut rows = self.owned(caller)?.filter(|(row, _)| row.message.id == id);
+        let (row, sent) = rows.next().context("no such message in your history")?;
+        ensure!(rows.next().is_none(), "ambiguous message ID");
+        Ok(self.history_row(row, sent, true))
+    }
+}

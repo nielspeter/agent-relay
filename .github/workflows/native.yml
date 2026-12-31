@@ -35,6 +35,7 @@ jobs:
           shasum -a 256 -c ./*.sha256
           tar -xzf ./*.tar.gz
       - run: python3 tests/smoke.py dist/*/relay
+      - run: python3 tests/history.py dist/*/relay
       - run: python3 tests/standalone.py dist/*/relay
       - run: python3 tests/codex.py dist/*/relay
       - run: python3 tests/mcp_identity.py dist/*/relay

@@ -38,9 +38,9 @@ class Stub(BaseHTTPRequestHandler):
         items = data["input"]
         self.inputs.append(str(items))
         turn = sum(i.get("type") == "function_call_output" for i in items)
-        if turn < 2 and "codex1" in str(items) and any(t.get("name") == "mcp__relay" for t in data["tools"]):
+        if turn < 3 and "codex1" in str(items) and any(t.get("name") == "mcp__relay" for t in data["tools"]):
             item = dict(type="function_call", namespace="mcp__relay", call_id=f"call_{turn}",
-                        name="relay_register" if not turn else "relay_whoami",
+                        name=("relay_register", "relay_whoami", "relay_history")[turn],
                         arguments=json.dumps({"name": "codex1"} if not turn else {}))
         else:
             item = dict(type="message", role="assistant", id="msg_fixture",
@@ -57,11 +57,11 @@ class Stub(BaseHTTPRequestHandler):
         self.inputs.append(str(messages))
         turn = sum(i.get("type") == "tool_result" for m in messages if isinstance(m.get("content"), list)
                    for i in m["content"])
-        use = turn < 2 and "claude1" in str(messages)
+        use = turn < 3 and "claude1" in str(messages)
         msg = dict(id=f"msg_{turn}", type="message", role="assistant", content=[], model=data["model"],
                    stop_reason=None, stop_sequence=None, usage=dict(input_tokens=2, output_tokens=1))
         if use:
-            tool = "relay_register" if not turn else "relay_whoami"
+            tool = ("relay_register", "relay_whoami", "relay_history")[turn]
             block = dict(type="tool_use", id=f"toolu_{turn}", name="mcp__relay__"+tool, input={})
             delta = dict(type="input_json_delta", partial_json=json.dumps({"name": "claude1"} if not turn else {}))
         else:
@@ -117,17 +117,18 @@ command={json.dumps(binary)}
 args=["mcp"]
 tools.relay_register.approval_mode="approve"
 tools.relay_whoami.approval_mode="approve"
+tools.relay_history.approval_mode="approve"
 [projects."{work}"]
 trust_level="trusted"
 ''')
             events = run(["codex", "exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check",
                           "$relay register codex1"], dict(CODEX_HOME=work))
-            assert any("relay_inbox" in item and "relay_reply" in item for item in Stub.inputs), "skill missing"
+            assert any("relay_inbox" in item and "relay_reply" in item and "relay_history" in item for item in Stub.inputs), "skill missing"
             print("Codex expanded $relay")
             thread, = [e["thread_id"] for e in events if e["type"] == "thread.started"]
             outputs = [e["item"]["result"]["content"][0]["text"] for e in events if e["type"] == "item.completed"
                        and e["item"]["type"] == "mcp_tool_call" and e["item"].get("result")]
-            assert outputs == ["codex1@fixture"] * 2, outputs
+            assert outputs == ["codex1@fixture"] * 2 + ["[]"], outputs
             assert sp.check_output([binary, "--native", "whoami"], env=dict(env, CODEX_THREAD_ID=thread),
                                    cwd=work, text=True).strip() == "codex1@fixture"
             print("Codex MCP registration and per-call thread identity matched the native CLI")
@@ -138,22 +139,25 @@ trust_level="trusted"
                 return run([shutil.which("claude"), "-p", "--verbose", "--output-format", "stream-json",
                           "--strict-mcp-config", "--mcp-config", config,
                           "--no-session-persistence", "--tools", "", "--allowedTools",
-                          "mcp__relay__relay_register,mcp__relay__relay_whoami", "--", prompt],
+                          "mcp__relay__relay_register,mcp__relay__relay_whoami,mcp__relay__relay_history", "--", prompt],
                          dict(ANTHROPIC_API_KEY="test-only", ANTHROPIC_BASE_URL=url,
                               CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1",
                               DISABLE_TELEMETRY="1"))
             events = claude("/mcp__relay__register claude1")
             commands = next(e["slash_commands"] for e in events if e.get("subtype") == "init")
-            assert "relay" in commands and sum(c.startswith("mcp__relay__") for c in commands) == 8, commands
+            assert "relay" in commands and sum(c.startswith("mcp__relay__") for c in commands) == 11, commands
             outputs = [c["content"][0]["text"] for e in events if e["type"] == "user"
                        for c in e["message"]["content"] if c["type"] == "tool_result"]
-            assert outputs == ["claude1@fixture"] * 2, outputs
+            assert outputs == ["claude1@fixture"] * 2 + ["[]"], outputs
             print("Claude Code MCP registration and socket identity passed")
             claude('/mcp__relay__send bob "a multiword message"')
             assert any('"body":"a multiword message"' in item for item in Stub.inputs)
-            claude("/relay agents")
-            assert any("relay_inbox" in item and "relay_reply" in item for item in Stub.inputs)
-            print("Claude Code discovered eight prompts, preserved the quoted body and expanded /relay")
+            claude('/mcp__relay__search "release checklist" reviewer@mac 2h')
+            assert any(all(part in item for part in ('"query":"release checklist"', '"with":"reviewer@mac"',
+                                                       '"since":"2h"')) for item in Stub.inputs)
+            claude("/relay catchup")
+            assert any("relay_inbox" in item and "relay_reply" in item and "relay_history" in item for item in Stub.inputs)
+            print("Claude Code discovered eleven prompts, preserved the quoted body and expanded /relay")
     finally:
         daemon.terminate()
         daemon.wait(timeout=5)

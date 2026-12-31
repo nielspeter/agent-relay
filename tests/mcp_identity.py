@@ -61,6 +61,18 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
             call(p, "send", alice, fail=True, threadId=bob, address="bob", body="wrong")
             mid = json.loads(call(p, "send", alice, address="bob", body="fixture"))["id"]
             assert json.loads(call(p, "inbox", alice, id=mid)) == []
+            call(p, "register", bob, name="recover", resume=True, fail=True)
+            call(p, "identities", bob, fail=True)
+            call(p, "read", "12345678-9abc-7000-8000-0123456789ef", id=mid, fail=True)
+            call(p, "history", bob, owner="alice", fail=True)
+            call(p, "history", bob, limit="1", fail=True)
+            call(p, "search", bob, query=" ", fail=True)
+            call(p, "history", bob, since="0d", fail=True)
+            row, = json.loads(call(p, "history", bob, limit=1, **{"with":"alice","since":"1h"}))
+            assert row["id"] == mid and row["direction"] == "received" and "body" not in row
+            assert json.loads(call(p, "search", bob, query="FIXTURE")) == [row]
+            assert json.loads(call(p, "read", bob, id=mid))["body"] == "fixture"
+            assert json.loads(call(p, "history", alice))[0]["receipt"] != "received"
             call(p, "reply", alice, id=mid, body="wrong", fail=True)
             received, = json.loads(call(p, "inbox", bob, id=mid))
             assert (received["from"],received["to"]) == ("alice@fixture","bob@fixture")
@@ -80,8 +92,28 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                 assert call(p, "register", name="review") == "review@fixture"
                 assert call(p, "whoami") == "review@fixture"
                 call(p, "whoami", alice, fail=True)
+                old_mid = json.loads(call(p,"send",address="bob",body="before restart"))["id"]
+                call(p,"read",id=mid,fail=True)
                 path.unlink()
                 call(p, "whoami", fail=True)
+        # The owner CLI explicitly restores access for the replacement Claude inbox.
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(path))
+            sock.listen()
+            current = dict(env, CLAUDE_CODE_MESSAGING_SOCKET=str(path))
+            for _ in range(100):
+                if "review@fixture" not in sp.check_output([binary,"agents"],env=env,text=True):
+                    break
+                time.sleep(.05)
+            sp.check_call([binary,"--native","register","review","--resume"],env=current)
+            with client(CLAUDE_CODE_MESSAGING_SOCKET=str(path)) as p:
+                assert call(p,"whoami") == "review@fixture"
+                assert json.loads(call(p,"read",id=old_mid))["body"] == "before restart"
+                assert json.loads(sp.check_output([binary,"--native","--json","history"],env=current))[0]["id"] == old_mid
+                assert json.loads(sp.check_output([binary,"--native","--json","search","before"],env=current))[0]["id"] == old_mid
+                assert json.loads(sp.check_output([binary,"--native","read",old_mid],env=current))["body"] == "before restart"
+                assert json.loads(call(p,"inbox")) == []
+                call(p,"reply",id=old_mid,body="old session",fail=True)
         print("MCP per-call identity, mailbox isolation, replies, missing and conflicting contexts passed")
     finally:
         daemon.terminate()
