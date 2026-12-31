@@ -36,4 +36,37 @@ The following checks use installed client programs, temporary homes and local mo
 
 A loaded Codex thread can outlive its terminal. A submitted message may still be waiting for the agent to read it. Check the [receipt](../README.md#check-a-receipt) before retrying.
 
-The standalone test changes permissions on a live Claude inbox, restarts the daemon, and checks delivery and removal diagnostics. During an upgrade, Relay converts an older socket binding only if its saved metadata still matches. If it already changed, check `relay doctor NAME@HOST` and `relay_whoami` before re-registering. A new Claude process normally has a new inbox.
+The standalone test changes permissions on a simulated Claude inbox, restarts the daemon, and checks delivery and removal diagnostics. During an upgrade, Relay converts an older socket binding only if its saved metadata still matches. If it already changed, check `relay doctor NAME@HOST` and `relay_whoami` before re-registering. A new Claude process normally has a new inbox.
+
+## Live Linux and macOS results
+
+On 2026-12-31, Codex on Linux x86-64 and Claude Code on Apple Silicon exchanged messages over a Mac-initiated SSH connection. Both hosts ran local Relay 0.2.0 builds from the source committed as [fa2cc79](https://github.com/nielspeter/agent-relay/commit/fa2cc79fbfb5cd417eb70d781021f0dcde8affa3). The [separate CI run on main](https://github.com/nielspeter/agent-relay/actions/runs/52948718515) passed on both Linux architectures and Apple Silicon.
+
+| Check | Observed result |
+| --- | --- |
+| Linux daemon upgrade | The Mac reconnected over SSH. All seven addresses returned, and the Linux CLI and MCP client identified the same Codex registration. |
+| Mac socket permissions | The Mac operator reported that reapplying mode `0600` left `ctime` unchanged on APFS. Changing to `0700` and back changed `ctime`. The original Claude registration remained available. |
+| Linux sends to Mac | Claude started a turn automatically and replied. A subsequent waiting `ask` returned the word from the first exchange directly to the caller. |
+| Mac sends to Linux | Codex answered through the inbox while busy. Claude reported that the answer arrived once as a separate automatic turn and identified the expected commit. |
+| Codex becomes idle | The first reply and the Mac request each woke Codex. Both notice IDs matched the original messages. Codex checked the [delayed request](sessions.md#delayed-notifications) and avoided a second reply. |
+
+The managed Mac required an organization login, so the isolated Claude fixture could not run there. The Mac results above used the signed-in client. These checks cover the SSH path and native adapters. The [full acceptance checklist](protocol.md#two-host-acceptance-test) also covers Herdr, disconnects and Tailscale.
+
+## Claude session continuity
+
+In a disposable Linux home, Claude Code 2.1.358 ran with a loopback model stub and no agent tools. A temporary `SessionStart` hook compared the event's `session_id` with `CLAUDE_CODE_SESSION_ID` and tried connecting to the inbox without sending data. The IDs matched and the socket accepted a connection at every observed start.
+
+| Linux action | Conversation ID | Inbox socket path | `SessionStart` source |
+| --- | --- | --- | --- |
+| Restart with `--resume` or `--continue` | Preserved | New | `resume` |
+| Restart with `--resume` and `--fork-session` | New | New | `fork` |
+| Fresh process | New | New | `startup` |
+| Interactive `/resume` from another conversation | Selected conversation's ID | Same | `resume` |
+| `/clear` | New | Same | `clear` |
+| `/reload-plugins` | Preserved | Same | No event |
+
+A temporary `UserPromptSubmit` hook confirmed the ID and socket path on the first prompt after plugin reload.
+
+On macOS, the operator observed the original conversation ID and a new socket path after each of at least three reloads. These observations happened after startup. Socket readiness at hook time and the other Linux cases remain unverified on macOS.
+
+Relay ships no automatic recovery hook. Follow the [session recovery instructions](history.md#after-replacing-a-session) when an inbox changes. When repeating these checks, record only whether IDs and paths match, the event source and whether the connection succeeds. Keep identifiers and paths private.

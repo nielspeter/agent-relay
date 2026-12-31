@@ -153,6 +153,8 @@ A timeout leaves the question in place. Each message accepts one reply. Replies 
 
 Busy agents can receive notifications later. Manual and terminal mailboxes require an inbox check. Upgrade the daemon on **both hosts** for reply notifications in both directions. An older daemon receiving a reply can leave it in the inbox without waking the agent.
 
+If you answered through the inbox while Codex was busy, the [queued notice can still arrive](docs/sessions.md#delayed-notifications). Check the original message ID and skip any request whose receipt is already `answered`.
+
 ### Check a receipt
 
 Run `relay inbox --sent --id MESSAGE_ID` as the original sender. The `status` field keeps the transport outcome. The separate `receipt` field reports the strongest available evidence.
