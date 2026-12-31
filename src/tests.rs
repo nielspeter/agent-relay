@@ -587,6 +587,78 @@ async fn a_retired_ask_cannot_consume_the_replacements_answer() {
 }
 
 #[tokio::test]
+async fn an_undelivered_reply_does_not_use_up_the_question() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let bob = reg(&s, "bob").await;
+    // Publish a live agent without an adapter, so replies stay queued.
+    let publish = |resume| {
+        let agent = Agent {
+            name: "alice".into(),
+            session: core::id(),
+            provider: "claude".into(),
+            adapter: "claude".into(),
+            state: "available".into(),
+        };
+        let reg = Registration {
+            binding: agent.session.clone(),
+            agent: agent.clone(),
+        };
+        s.borrow_mut()
+            .edit(|d| {
+                d.identities.bind(&agent, resume, None)?;
+                d.regs.insert("alice".into(), reg);
+                Ok(())
+            })
+            .unwrap();
+        agent
+    };
+    let alice = publish(false);
+    let question = s
+        .borrow_mut()
+        .send(&alice, "bob@home", "question".into(), false, None)
+        .unwrap();
+    let reply = |body: &str| Action::Reply {
+        id: question.id.clone(),
+        body: body.into(),
+    };
+    call(&s, &bob, reply("lost")).await.unwrap();
+    call(
+        &s,
+        "",
+        Action::Unregister {
+            name: "alice".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.borrow().disk.mail[1].status, Status::Rejected);
+    publish(true);
+    let receipt = || {
+        let c = s.borrow();
+        c.disk.receipt(&c.disk.mail[0])
+    };
+    let fetched = |value| {
+        s.borrow_mut()
+            .edit(|d| {
+                d.mail[1].fetched = value;
+                Ok(())
+            })
+            .unwrap()
+    };
+    // The sender read this reply before its session ended, so it counts.
+    fetched(true);
+    assert_eq!(receipt(), "answered");
+    assert!(call(&s, &bob, reply("extra")).await.is_err());
+    fetched(false);
+    assert_eq!(receipt(), "submitted");
+    call(&s, &bob, reply("again")).await.unwrap();
+    assert_eq!(receipt(), "answered");
+    let err = call(&s, &bob, reply("third")).await.unwrap_err();
+    assert!(err.to_string().contains("already answered"));
+}
+
+#[tokio::test]
 async fn recovered_replies_require_both_hosts_and_the_original_peer() {
     LocalSet::new()
         .run_until(async {

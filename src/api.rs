@@ -602,8 +602,11 @@ impl WaitingAsk {
 
     fn delivered(&self) -> Result<()> {
         self.s.borrow_mut().edit(|d| {
-            if let Some(row) = d.mail.iter_mut().find(|r| r.answers(&self.question))
-                && row.status == Status::Queued
+            // An earlier failed reply can precede the one just returned.
+            if let Some(row) = d
+                .mail
+                .iter_mut()
+                .find(|r| r.answers(&self.question) && r.status == Status::Queued)
             {
                 row.status = Status::Submitted;
             }
