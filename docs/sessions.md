@@ -106,7 +106,7 @@ A Codex session in Herdr and a standalone Codex thread get the same header in 0.
 [RELAY_AGENT_MESSAGE]
 From: codex@worker
 To: reviewer@macbook
-Source: remote-a2a
+Source: agent-relay
 Message-ID: 0123456789abcdef0123456789abcdef
 ```
 

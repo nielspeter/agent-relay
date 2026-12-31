@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as work, ThreadingHTTPServer((
     daemon = sp.Popen([binary, "start", "--host", "fixture"], env=env, cwd=work)
     try:
         for _ in range(100):
-            if Path(work, ".remote-a2a/api.sock").is_socket():
+            if Path(work, ".agent-relay/api.sock").is_socket():
                 break
             time.sleep(.05)
         skill = sp.check_output([binary, "skill"], text=True, env=env)

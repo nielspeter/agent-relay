@@ -1,4 +1,4 @@
-id = "remote.a2a"
+id = "agent.relay"
 name = "Agent Relay"
 version = "0.1.11"
 min_herdr_version = "0.9.5"
