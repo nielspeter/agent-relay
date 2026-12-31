@@ -47,7 +47,7 @@ Resolve the caller from the local adapter and the destination from the most rece
 A new remote send is `pending` until the peer accepts or rejects it. The origin may retransmit that message ID every five seconds until receipt. Once `queued`, the destination owns prompt delivery. Pending work resumes on reconnect only when the original sessions are available. An offline peer cannot be selected for a brand new send.
 
 - Validate the sender, recipient and message size before accepting a request. Reject unknown or revoked sessions. Derive the displayed sender from the authenticated directory.
-- Store each accepted message once, keyed by peer ID and message ID. A duplicate receives the last known receipt. Limit queue size and retention per peer.
+- Store each accepted message once, keyed by peer ID and message ID. A duplicate receives the last known receipt. Limit queue size and retention per peer. Deduplication covers retained messages only, so a full history can forget an old ID before its seven days end.
 - Route replies using the stored request. Accept one reply from the addressed session or its verified same-address successor. Reject replies to replies. Queue every agent message for delivery, including replies. An outstanding local `ask` reserves only its matching reply until the daemon writes the answer to the caller. A successful write marks it submitted without a second prompt.
 - A timeout stops waiting and leaves the question in place. If no call is waiting, including after a timeout, failed response write or daemon restart, deliver the queued reply through the usual adapter. Include its own ID and `In-Reply-To` with the original ID. The receiving daemon makes this decision locally. The peer protocol is unchanged. Receipts never trigger prompts.
 
@@ -55,7 +55,7 @@ A new remote send is `pending` until the peer accepts or rejects it. The origin 
 
 In 0.1.8 the optional protocol v1 receipt field `fetched` defaults to false. A session-scoped incoming `relay inbox --id ID` lookup or equivalent MCP request with a single matching row records a fetch in SQLite before returning the body. A client disconnect after the lookup can prevent the client from seeing the response. The signal records the request, never human or model comprehension. A list, an outbound query, an ambiguous ID or an unrelated caller cannot set the flag.
 
-A changed flag is sent to the originating host even after submission and is replayed on reconnect. A false or absent flag cannot clear it. A 0.1.7 peer ignores the extra field. The local API preserves transport `status` and derives `receipt` from the exact correlated reply when present, then the fetch flag, then the original status. A fetch does not cancel queued work or retry an uncertain submission.
+A changed flag is sent to the originating host even after submission and is replayed on reconnect. A false or absent flag cannot clear it. A 0.1.7 peer ignores the extra field. The local API preserves transport `status` and derives `receipt` from the exact correlated reply when present, then the fetch flag, then the original status. A fetch does not cancel queued work or retry an uncertain submission. An accepted reply does cancel a queued notice for its request and marks the request `submitted`.
 
 ## Local MCP identity
 

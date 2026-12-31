@@ -240,15 +240,24 @@ impl Disk {
         original_sessions: Option<(String, String)>,
     ) -> Result<()> {
         self.expire();
+        let row = Mail {
+            message: msg,
+            status,
+            fetched: false,
+            original_sessions,
+        };
+        // An answer proves the request arrived, so it needs no further notice.
+        for request in &mut self.mail {
+            if request.status.waiting() && row.answers(&request.message) {
+                request.status = Status::Submitted;
+            }
+        }
+        let msg = &row.message;
         let other = if msg.sender() == self.host {
             msg.recipient()
         } else {
             msg.sender()
         };
-        ensure!(
-            self.mail.len() < CAP,
-            "history full; wait for retention expiry"
-        );
         ensure!(
             self.mail
                 .iter()
@@ -258,12 +267,16 @@ impl Disk {
                 < MAX_PENDING,
             "peer queue full"
         );
-        self.mail.push(Mail {
-            message: msg,
-            status,
-            fetched: false,
-            original_sessions,
-        });
+        // Keep the newest messages, but never drop work still being delivered.
+        while self.mail.len() >= CAP {
+            let oldest = self
+                .mail
+                .iter()
+                .position(|m| !m.status.waiting() && m.status != Status::Submitting)
+                .context("history full of undelivered messages")?;
+            self.mail.remove(oldest);
+        }
+        self.mail.push(row);
         Ok(())
     }
     pub fn answer(&self, question: &Message) -> Option<&Message> {
