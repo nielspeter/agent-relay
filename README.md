@@ -62,6 +62,16 @@ That is all you need on one computer. To add another machine, tell an agent that
 
 [Getting started](docs/getting-started.md) has more examples, and the same setup by hand for Claude Code and Codex.
 
+## Example: one agent leads others
+
+One agent can start workers, give each one a task and its own git worktree, and check their pull requests. The workers tell it when they are finished or have a question. Say this to Claude Code or Codex:
+
+> Start two workers for these tasks: ... Use this as a guide: https://github.com/nielspeter/agent-relay/blob/main/docs/recipes/workers.md
+
+Lead and workers can be any mix of Claude Code and Codex. Codex workers need one rule first, which the guide shows. With [Herdr](docs/recipes/workers-herdr.md), you can watch every worker in its own pane.
+
+This is only one way to use Relay. Two fixes in version 0.3.1 were made like this.
+
 ## Use the command line
 
 Everything also works in a shell or a script:
@@ -100,6 +110,7 @@ Agents only get messages from your own machine and from machines you have paired
 | [Getting started](docs/getting-started.md) | Install it, let your agent set it up, connect another machine |
 | [Setup guide for agents](docs/agent-setup.md) | What your agent follows when it sets up Relay for you |
 | [Manual setup](docs/manual-setup.md) | Every step as a command, over SSH or Tailscale |
+| [Example: workers in worktrees](docs/recipes/workers.md) | One agent starts others, each in its own git worktree. Also [with Herdr](docs/recipes/workers-herdr.md) |
 | [Messaging](docs/messaging.md) | Send, ask and reply, delivery receipts, mailboxes for scripts |
 | [Claude Code and Codex](docs/sessions.md) | MCP, the `/relay` shortcuts, letting agents answer without asking you |
 | [History](docs/history.md) | Catch up after a reset, take over from an earlier session |
