@@ -4,26 +4,21 @@ Three parts: [install Relay](#1-install), [set up your agents](#2-set-up-your-ag
 
 ## 1. Install
 
-### Mac
+On a Mac with Apple Silicon, or on Linux (x86-64 or ARM64):
 
-You need a Mac with Apple Silicon and [Homebrew](https://brew.sh).
+```sh
+curl -fsSL https://raw.githubusercontent.com/nielspeter/agent-relay/main/install.sh | sh
+```
+
+The [script](../install.sh) downloads the latest release, checks it and puts `relay` in `~/.local/bin`. It needs no root access. If your shell does not find `relay` afterwards, add that directory to your PATH.
+
+Or with [Homebrew](https://brew.sh):
 
 ```sh
 brew install nielspeter/tap/agent-relay
 ```
 
-### Linux
-
-You need Ubuntu 24.04, Debian 13 or newer, on x86-64 or ARM64.
-
-```sh
-curl -fL "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$(uname -m)-unknown-linux-gnu.tar.gz" | tar -xz
-sh agent-relay-0.3.0-*/scripts/install.sh
-```
-
-This puts `relay` in `~/.local/bin`. If your shell does not find it, log out and in again, or add that directory to your PATH. Homebrew on Linux works too, with the same command as on a Mac.
-
-For an older Linux, or a Mac without Homebrew, see [other ways to install](manual-setup.md#install).
+Linux needs to be as new as Ubuntu 24.04 or Debian 13. For an older Linux see [install with Cargo](manual-setup.md#with-cargo).
 
 ## 2. Set up your agents
 

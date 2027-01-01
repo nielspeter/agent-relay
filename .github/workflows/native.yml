@@ -42,6 +42,13 @@ jobs:
       - run: python3 tests/mcp_identity.py dist/*/relay
       - run: python3 tests/mcp_prompts.py dist/*/relay
       - run: python3 tests/install.py dist/agent-relay-*-"$TARGET"
+      - name: Run the install script with the new package
+        run: |
+          export HOME="$RUNNER_TEMP/new-user" RELAY_DOWNLOAD="file://$PWD/dist"
+          mkdir "$HOME"
+          RELAY_VERSION=$(awk -F '"' '/^version =/ {print $2; exit}' Cargo.toml) sh < install.sh
+          "$HOME/.local/bin/relay" --version
+          ls "$HOME/.local/share/agent-relay/packaging"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: agent-relay-${{ matrix.target }}

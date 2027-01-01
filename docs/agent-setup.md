@@ -15,13 +15,13 @@ This guide is for you, the coding agent. Your user asked you to set up Agent Rel
 command -v relay && relay --version
 ```
 
-This must print `relay` and a version number. Another program can have the same name. If Relay is missing, install it with Homebrew, or [download it](manual-setup.md#download) if there is no Homebrew.
+This must print `relay` and a version number. Another program can have the same name. If Relay is missing, install it. If your user prefers Homebrew, use `brew install nielspeter/tap/agent-relay` instead.
 
 ```sh
-brew install nielspeter/tap/agent-relay
+curl -fsSL https://raw.githubusercontent.com/nielspeter/agent-relay/main/install.sh | sh
 ```
 
-If you download it, do that in a temporary directory and keep it until step 2 is done. It contains the service files. The installer does not change the PATH. If `relay` is not found afterwards, call it as `~/.local/bin/relay` in this session, and tell your user to add that directory to the PATH.
+The script does not change the PATH. If `relay` is not found afterwards, call it as `~/.local/bin/relay` in this session, and tell your user to add that directory to the PATH.
 
 ## 2. Start it
 
@@ -48,7 +48,7 @@ Now let it run in the background, also after a restart. If Homebrew installed it
 brew services start agent-relay
 ```
 
-Otherwise follow the steps for [Linux](services.md#linux) or [macOS](services.md#macos). Run them in the extracted `agent-relay-...` directory.
+Otherwise follow the steps for [Linux](services.md#linux) or [macOS](services.md#macos). The service files are in `~/.local/share/agent-relay`.
 
 On Linux, `loginctl show-user "$USER" -p Linger` may print `Linger=no`. Relay then only runs while your user is logged in. Tell them that `loginctl enable-linger` changes this, and let them decide.
 
@@ -100,7 +100,7 @@ Only do this if your user asked for it. You need the SSH name of the other machi
 
 2. If Relay is missing there, install it: do steps 1 to 3 on that machine over SSH. Ask your user first, unless they already agreed.
 
-   After a download, `ssh ALIAS relay --version` usually fails with `command not found`. Then put `export PATH="$HOME/.local/bin:$PATH"` at the very top of `~/.bashrc` there, or in `~/.zshenv` for zsh. At the end of `~/.bashrc` it has no effect on Ubuntu and Debian.
+   After that, `ssh ALIAS relay --version` usually fails with `command not found`. Then put `export PATH="$HOME/.local/bin:$PATH"` at the very top of `~/.bashrc` there, or in `~/.zshenv` for zsh. At the end of `~/.bashrc` it has no effect on Ubuntu and Debian.
 
 3. Find the name of each machine. Both commands print it as `"local"`.
 

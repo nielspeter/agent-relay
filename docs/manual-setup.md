@@ -10,9 +10,25 @@ Check `command -v relay` first. Other projects also use that command. Your shell
 
 Everything is named `relay`: the command, the MCP server and the skill. Relay keeps its data in `~/.agent-relay`.
 
-### With Homebrew
+### With the script
 
-On a Mac with Apple Silicon or on Linux:
+```sh
+curl -fsSL https://raw.githubusercontent.com/nielspeter/agent-relay/main/install.sh | sh
+```
+
+This works on a Mac with Apple Silicon and on Linux. It installs the latest release, checks its SHA-256 sum, and needs no root access.
+
+| | |
+| --- | --- |
+| Install the skill too | `... \| sh -s -- --claude-skill --codex-skill` |
+| Replace an existing version | `... \| sh -s -- --upgrade` after you [stopped the service](services.md#upgrade-or-remove) |
+| Choose a version | `... \| RELAY_VERSION=0.3.0 sh` |
+
+- The program goes to `~/.local/bin`, and the service templates to `~/.local/share/agent-relay`.
+- It does not change your PATH, start a service or connect machines.
+- **Linux** needs glibc 2.39, as in Ubuntu 24.04 or Debian 13, and the system's SQLite 3 (`libsqlite3.so.0`). On an older system, [use Cargo](#with-cargo).
+
+### With Homebrew
 
 ```sh
 brew install nielspeter/tap/agent-relay
@@ -20,32 +36,9 @@ brew install nielspeter/tap/agent-relay
 
 Later, `brew services start agent-relay` keeps it running in the background. Start it [once with a name](#try-it-on-one-machine) before that.
 
-### Download
+### By hand
 
-Choose the build for your machine from the [latest release](https://github.com/nielspeter/agent-relay/releases/latest).
-
-| Your machine | `target` |
-| --- | --- |
-| Mac with Apple Silicon | `aarch64-apple-darwin` |
-| Linux x86-64 | `x86_64-unknown-linux-gnu` |
-| Linux ARM64 | `aarch64-unknown-linux-gnu` |
-
-```sh
-target=aarch64-apple-darwin
-curl -fLO "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$target.tar.gz"
-curl -fLO "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$target.tar.gz.sha256"
-shasum -a 256 -c "agent-relay-0.3.0-$target.tar.gz.sha256"
-tar -xzf "agent-relay-0.3.0-$target.tar.gz"
-sh "agent-relay-0.3.0-$target/scripts/install.sh"
-export PATH="$HOME/.local/bin:$PATH"
-relay --version
-```
-
-- **Linux** needs glibc 2.39, as in Ubuntu 24.04 or Debian 13, and the system's SQLite 3 (`libsqlite3.so.0`). On an older system, [use Cargo](#with-cargo).
-- **macOS** may block the program if you download it with a browser, because it is not signed or notarized by Apple yet. With Homebrew or `curl` this does not happen.
-- The installer puts the program in `~/.local/bin`. Add `--codex-skill` or `--claude-skill` to install the [`/relay` shortcuts](sessions.md#relay-shortcuts) too.
-- It does not change your PATH, start a service or connect machines.
-- It only replaces existing files with `--upgrade`. [Stop the service first](services.md#upgrade-or-remove).
+Download the package for your machine and its `.sha256` file from the [latest release](https://github.com/nielspeter/agent-relay/releases/latest), check it, extract it, and run `sh scripts/install.sh` in the extracted directory. On a Mac use `curl` and not a browser: the program is not signed by Apple yet, and macOS blocks it after a download in a browser.
 
 ### With Cargo
 

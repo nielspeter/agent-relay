@@ -14,9 +14,10 @@ If you installed Relay with Homebrew, run `brew services start agent-relay`. Log
 
 ## Linux
 
-Run these commands in the directory of the extracted release. Review `packaging/agent-relay.service` first. Add `--tailscale` after `start` in the installed unit if desired. Set optional environment variables as individual `NAME=value` lines in `~/.config/agent-relay/environment`.
+The install script puts the service files in `~/.local/share/agent-relay`. With Homebrew they are in `$(brew --prefix)/share/agent-relay`. Review `packaging/agent-relay.service` there. Add `--tailscale` after `start` in the installed unit if desired. Set optional environment variables as individual `NAME=value` lines in `~/.config/agent-relay/environment`.
 
 ```sh
+cd ~/.local/share/agent-relay
 mkdir -p ~/.config/systemd/user
 install -m 644 packaging/agent-relay.service ~/.config/systemd/user/
 systemctl --user daemon-reload
@@ -31,10 +32,12 @@ Disable with `systemctl --user disable --now agent-relay.service` before switchi
 
 ## macOS
 
-Copy `packaging/dev.nielspeter.agent-relay.plist` from the extracted release to `~/Library/LaunchAgents/`. With Homebrew it is in `$(brew --prefix)/share/agent-relay/packaging`. Replace each `__HOME__` placeholder with your absolute home directory. Add any required Herdr variables to the environment dictionary. For Tailscale add a separate `<string>--tailscale</string>` argument immediately after the `start` argument.
+Take the template from `~/.local/share/agent-relay`, or from `$(brew --prefix)/share/agent-relay` with Homebrew. The `sed` command fills in your home directory. Add any required Herdr variables to the environment dictionary. For Tailscale add a separate `<string>--tailscale</string>` argument immediately after the `start` argument.
 
 ```sh
 plist="$HOME/Library/LaunchAgents/dev.nielspeter.agent-relay.plist"
+mkdir -p "$HOME/Library/LaunchAgents"
+sed "s|__HOME__|$HOME|g" ~/.local/share/agent-relay/packaging/dev.nielspeter.agent-relay.plist > "$plist"
 plutil -lint "$plist"
 launchctl bootstrap "gui/$(id -u)" "$plist"
 launchctl print "gui/$(id -u)/dev.nielspeter.agent-relay"

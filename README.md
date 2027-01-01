@@ -29,18 +29,19 @@ Agent Relay is built this way itself: an agent on Linux writes the code, and an 
 
 ## Install
 
-**Mac** with Apple Silicon
+On a Mac with Apple Silicon, or on Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nielspeter/agent-relay/main/install.sh | sh
+```
+
+Or with Homebrew:
 
 ```sh
 brew install nielspeter/tap/agent-relay
 ```
 
-**Linux** (Ubuntu 24.04, Debian 13 or newer)
-
-```sh
-curl -fL "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$(uname -m)-unknown-linux-gnu.tar.gz" | tar -xz
-sh agent-relay-0.3.0-*/scripts/install.sh
-```
+Linux needs to be as new as Ubuntu 24.04 or Debian 13. Both ways install the same tested [release](https://github.com/nielspeter/agent-relay/releases/latest). The [script](install.sh) checks the download and needs no root access.
 
 ## Set up your agents
 
@@ -105,7 +106,7 @@ Agents only get messages from your own machine and from machines you have paired
 
 ## Status
 
-Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. Relay depends on how Claude Code and Codex receive messages, and both can still change that. The Mac program is not signed by Apple yet. Install it with Homebrew or `curl`, because macOS blocks it after a download in a browser.
+Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. Relay depends on how Claude Code and Codex receive messages, and both can still change that. The Mac program is not signed by Apple yet. Use the script or Homebrew, because macOS blocks a copy that was downloaded in a browser.
 
 ## License
 
