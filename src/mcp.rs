@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{path::Path, rc::Rc};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, BufReader},
     sync::{Mutex, oneshot},
     task::spawn_local,
 };
@@ -404,18 +404,34 @@ pub async fn handle(dir: &Path, request: &Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
 
-async fn respond(w: &Mutex<tokio::io::Stdout>, response: &Value) -> Result<()> {
+async fn respond<W: AsyncWrite + Unpin>(w: &Mutex<W>, response: &Value) -> Result<()> {
     write(&mut *w.lock().await, response, 32 * 1024 * 1024).await
+}
+
+pub async fn run(dir: &Path) -> Result<()> {
+    serve(dir, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
 }
 
 // Only an ask waits for another agent. Run it beside the reader so it cannot
 // block other requests. Everything else stays in order.
-pub async fn run(dir: &Path) -> Result<()> {
-    let mut r = BufReader::new(tokio::io::stdin());
-    let w = Rc::new(Mutex::new(tokio::io::stdout()));
+pub async fn serve<R, W>(dir: &Path, mut r: R, w: W) -> Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin + 'static,
+{
+    let w = Rc::new(Mutex::new(w));
     let mut asks: Vec<(Value, oneshot::Sender<()>)> = vec![];
     while !r.fill_buf().await?.is_empty() {
-        let req: Value = read(&mut r, MAX_FRAME).await?;
+        let req: Value = match read(&mut r, MAX_FRAME).await {
+            Ok(req) => req,
+            Err(e) if e.is::<std::io::Error>() => return Err(e),
+            // One bad line must not end the server: say so and keep reading.
+            Err(_) => {
+                let error = json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}});
+                respond(&w, &error).await?;
+                continue;
+            }
+        };
         asks.retain(|(_, stop)| !stop.is_closed());
         let Some(id) = req.get("id") else {
             if req["method"] == "notifications/cancelled" {

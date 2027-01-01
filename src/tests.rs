@@ -491,6 +491,33 @@ async fn mcp_denies_operator_tools() {
 }
 
 #[tokio::test]
+async fn mcp_answers_after_a_malformed_line() {
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        "\nnot json\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        "\n"
+    );
+    let (mut client, server) = tokio::io::duplex(8192);
+    mcp::serve(Path::new("/"), input.as_bytes(), server)
+        .await
+        .unwrap();
+    let mut out = String::new();
+    tokio::io::AsyncReadExt::read_to_string(&mut client, &mut out)
+        .await
+        .unwrap();
+    let answers: Vec<Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(answers.len(), 3);
+    assert_eq!(answers[0]["id"], 1);
+    assert_eq!(answers[1]["id"], Value::Null);
+    assert_eq!(answers[1]["error"]["code"], -32700);
+    assert_eq!(answers[2]["id"], 2);
+}
+
+#[tokio::test]
 async fn simulated_herdr_readiness_failure_and_replacement() {
     // Isolate CLI environment changes in a child test process.
     if std::env::var_os("RELAY_TEST_FIXTURE").is_none() {
