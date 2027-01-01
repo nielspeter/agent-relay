@@ -16,6 +16,10 @@ struct Identity {
     removal_reason: Option<String>,
     #[serde(default)]
     adapter: Option<String>,
+    // The Claude Code conversation that last used this identity. Never
+    // advertised to peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -58,6 +62,7 @@ impl Identities {
                     retired: None,
                     removal_reason: None,
                     adapter: None,
+                    conversation: None,
                 },
             );
             key
@@ -72,6 +77,60 @@ impl Identities {
         profile.adapter = Some(agent.adapter.clone());
         profile.sessions.insert(agent.session.clone());
         Ok(())
+    }
+
+    pub fn holds(&self, session: &str, conversation: &str) -> bool {
+        self.owner(session)
+            .is_some_and(|p| p.conversation.as_deref() == Some(conversation))
+    }
+
+    // A conversation belongs to one identity. A new registration takes it from
+    // a retired one. Switching conversations inside a session never does.
+    pub fn may_hold(&self, session: &str, conversation: &str) -> bool {
+        let first = self
+            .owner(session)
+            .is_some_and(|p| p.conversation.is_none());
+        !self.0.values().any(|p| {
+            p.conversation.as_deref() == Some(conversation) && (p.retired.is_none() || !first)
+        })
+    }
+
+    pub fn hold(&mut self, session: &str, conversation: &str) {
+        for p in self.0.values_mut() {
+            if p.sessions.contains(session) {
+                p.conversation = Some(conversation.into());
+            } else if p.conversation.as_deref() == Some(conversation) {
+                p.conversation = None;
+            }
+        }
+    }
+
+    // Keep a restarted conversation from getting this name back.
+    pub fn forget(&mut self, name: &str) -> bool {
+        let mut found = false;
+        for p in self.0.values_mut().filter(|p| p.name == name) {
+            found |= p.conversation.take().is_some();
+        }
+        found
+    }
+
+    // The identity this conversation lost when its last session ended. Only the
+    // latest owner of a name keeps a removal reason, so an older one never
+    // takes the name back.
+    pub fn lost(&self, conversation: &str) -> Option<(String, String)> {
+        let held = |p: &&Identity| p.conversation.as_deref() == Some(conversation);
+        let (key, p) = self.0.iter().find(|(_, p)| held(p))?;
+        let ended = p.retired.is_some()
+            && p.adapter.as_deref() == Some("claude")
+            && p.removal_reason.is_some();
+        ended.then(|| (key.clone(), p.name.clone()))
+    }
+
+    pub fn is(&self, session: &str, key: &str) -> bool {
+        let owner = Uuid::parse_str(key)
+            .ok()
+            .and_then(|key| self.0.get(&key.to_string()));
+        owner.is_some_and(|p| p.sessions.contains(session))
     }
 
     pub fn retire(&mut self, agent: &Agent, reason: &str) {

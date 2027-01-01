@@ -28,7 +28,7 @@ The receiving relay already knows the sending host from the authenticated stream
 
 ## Reply continuity
 
-New daemons include an optional `routes` object in each directory snapshot and delta. Its `sent` and `received` maps associate original message IDs with current delivery sessions. Each map covers only retained, submitted requests exchanged with that peer by explicitly resumed identities at the original addresses. A delta replaces both maps in full. An empty object with both maps empty signals support. When the field is absent, only the original sessions can exchange replies.
+New daemons include an optional `routes` object in each directory snapshot and delta. Its `sent` and `received` maps associate original message IDs with current delivery sessions. Each map covers only retained, submitted requests exchanged with that peer by resumed identities at the original addresses. A delta replaces both maps in full. An empty object with both maps empty signals support. When the field is absent, only the original sessions can exchange replies.
 
 Both hosts validate the original ID, the reversed addresses and the current delivery endpoints. For each changed session the responsible host checks local ownership and the other host checks its peer's directory mapping for that message and direction. Relay records the original session pair locally with an accepted recovered reply so receipt matching survives restarts. No historical session IDs or identity UUIDs are included in the directory. Recovery never redirects existing queued messages.
 

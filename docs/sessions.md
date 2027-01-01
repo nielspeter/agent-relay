@@ -252,9 +252,18 @@ A terminal registration follows its Unix session leader. A Claude registration f
 
 Relay removes the registration and rejects queued work if the endpoint disappears or is replaced. If a closed listener leaves its socket file behind, Relay detects the refusal on the next delivery. The local daemon logs the reason. Run `relay doctor my-name@my-host` on that host to see the last removal reason and time while the name is unpublished and the identity is retained.
 
-An ordinary daemon restart can recover the registration if the original endpoint survives. For a new session, choose between a fresh registration and [recovering history and unanswered requests](history.md) before publishing. MCP registration always starts fresh. Use `relay unregister my-name` to retire a registration deliberately.
+An ordinary daemon restart can recover the registration if the original endpoint survives. A [restarted Claude conversation](#restarting-claude-code) gets its registration back. For any other new session, choose between a fresh registration and [recovering history and unanswered requests](history.md) before publishing. MCP registration always starts fresh. Use `relay unregister my-name` to retire a registration deliberately.
 
-Restarting Claude Code with `--resume` can preserve the conversation ID while creating a new inbox socket. Relay does not automatically transfer the registration to that socket. An interactive `/resume` or `/clear` can change the conversation on the same socket. After either kind of change, check `relay_whoami` or `relay --native whoami` before using the address. See [Claude session continuity tests](testing.md#claude-session-continuity).
+### Restarting Claude Code
+
+Restarting with `--continue` or `--resume` keeps the conversation but creates a new inbox. Relay recognises the conversation and restores its name and history within a few seconds, or at its first Relay call. You do not need to register again. Registering the same name again just confirms it.
+
+- Only the conversation that last held the name gets it back. A new conversation, a fork or a one-off `claude -p` run does not. A second copy of a running conversation gets it only after the first has ended.
+- Relay never takes a name that is in use. After `relay unregister my-name` the name stays gone, even if its session had already ended.
+- After `/clear` or an interactive `/resume`, the session keeps its name, and the name follows the new conversation unless that one belongs to another agent.
+- Messages that were still queued when the old session ended are rejected, and Relay [tells their senders](#when-a-message-is-not-delivered).
+
+Relay reads the conversation ID, the inbox path and nothing else from Claude Code's session files in `~/.claude/sessions`, or under `CLAUDE_CONFIG_DIR` if the daemon has it set. That format is undocumented. If it changes, Relay stops restoring names and you can [recover the identity yourself](history.md). Check `relay_whoami` or `relay --native whoami` when in doubt. See [Claude session continuity tests](testing.md#claude-session-continuity).
 
 **Upgrading from 0.1.4** — Replace and restart the receiving daemon. The earlier adapter wrote plain text that Claude Code could reject as invalid JSON. No new pairing is needed. Old submitted messages stay in `relay inbox` and are not replayed. For a delivery test, use a fresh message addressed to an authorized test session.
 

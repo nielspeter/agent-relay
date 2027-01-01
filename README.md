@@ -99,7 +99,7 @@ The commands below assume both accounts belong to you. Substitute your own SSH c
 
 Ask Claude on the Mac to run `relay register reviewer` and Codex on Linux to run `relay register backend` in their respective shell tools. In the Linux session, try the question at the top of this page. You can omit `@macbook` when the name is unique.
 
-Alternatively, configure [MCP](docs/sessions.md#mcp-setup) and install the [optional skill](docs/sessions.md#optional-agent-skill). In Codex type `$relay agents`. In Claude Code type `/relay agents`. Use `relay_whoami` to check the native sender. After restarting Claude, check your identity before registering a new inbox. Codex may ask you before each reply unless you [let it answer](docs/sessions.md#let-codex-answer-without-asking-you).
+Alternatively, configure [MCP](docs/sessions.md#mcp-setup) and install the [optional skill](docs/sessions.md#optional-agent-skill). In Codex type `$relay agents`. In Claude Code type `/relay agents`. Use `relay_whoami` to check the native sender. Restarting a Claude Code conversation [keeps its name](docs/sessions.md#restarting-claude-code). Codex may ask you before each reply unless you [let it answer](docs/sessions.md#let-codex-answer-without-asking-you).
 
 ## Catch up after a reset
 

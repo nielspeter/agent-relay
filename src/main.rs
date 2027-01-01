@@ -1,4 +1,5 @@
 mod api;
+mod claude;
 mod codex;
 mod core;
 mod delivery;

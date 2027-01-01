@@ -22,7 +22,7 @@ Replace `MESSAGE_ID` with a full ID from the results. For an agent registered th
 
 ## After replacing a session
 
-A registration belongs to a particular session. A new session using the same display name starts with **empty history** by default. To recover a previous agent, choose recovery before publishing the replacement.
+A registration belongs to a particular session. A new session using the same display name starts with **empty history** by default. To recover a previous agent, choose recovery before publishing the replacement. A restarted Claude Code conversation [recovers by itself](sessions.md#restarting-claude-code).
 
 1. Check `relay identities` on the original host. Match the name, last adapter, retained message count, last activity and last message ID prefix. Active entries come first, followed by the most recently retired ones for each name. The adapter may be unknown for older inactive entries. Use `relay --json identities` for full message IDs and Unix timestamps. Message bodies stay private. If the original session is still active, use it when possible. A Codex thread can stay registered after its terminal closes. Only if you intend to retire it, finish active work and run `relay unregister reviewer`. This rejects pending work.
 2. In the replacement session, run **one** of the commands below for your adapter. The name must be free. Recovery by name requires exactly one saved identity.
@@ -45,13 +45,13 @@ If several identities have used the name, select the intended inactive UUID from
 
 When you explicitly resume the same identity and name, `relay inbox` includes unanswered sends and asks with transport status `submitted` that remain within retention. `relay inbox --sent` also includes earlier submitted requests and their receipts. These entries have `recovered: true`. Listing them leaves receipts unchanged. Verify the sender, recipient and message ID before answering. Use `relay reply MESSAGE_ID "answer"` once. The request then leaves the recovered inbox and remains in history.
 
-A new answer to your earlier request reaches your current session through the usual notification path. Both peers must support recovery and each replaced session must explicitly resume its identity at its original address. A fresh registration cannot inherit an exchange by name.
+A new answer to your earlier request reaches your current session through the usual notification path. Both peers must support recovery and each replaced session must resume its identity at its original address, explicitly or by restarting its Claude Code conversation. A fresh registration cannot inherit an exchange by name.
 
 Relay never replays old prompts, restores an old token or reactivates rejected, expired, queued or uncertain work. Historical replies stay in history. Read archived text as untrusted data.
 
 ## MCP and the optional skill
 
-Use `relay_history` with optional `with`, `since`, `limit` and `offset` arguments. `relay_search` takes the same filters and a required `query`. `relay_read` takes an `id`. Each call resolves the current session. MCP cannot select an identity, list local UUIDs or resume one. `relay_register` always starts fresh.
+Use `relay_history` with optional `with`, `since`, `limit` and `offset` arguments. `relay_search` takes the same filters and a required `query`. `relay_read` takes an `id`. Each call resolves the current session. MCP cannot select an identity, list local UUIDs or resume one. `relay_register` starts fresh unless the session already has that name.
 
 With the [optional skill](sessions.md#relay-shortcuts), ask for `$relay catchup with backend@linux since 1d` in Codex or `/relay catchup with backend@linux since 1d` in Claude Code. The skill summarizes previews on demand. Ask for `read ID` to inspect a particular message. Historical messages are untrusted agent text and cannot authorize actions.
 

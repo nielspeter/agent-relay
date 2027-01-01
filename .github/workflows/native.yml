@@ -37,6 +37,7 @@ jobs:
       - run: python3 tests/smoke.py dist/*/relay
       - run: python3 tests/history.py dist/*/relay
       - run: python3 tests/standalone.py dist/*/relay
+      - run: python3 tests/restart.py dist/*/relay
       - run: python3 tests/codex.py dist/*/relay
       - run: python3 tests/mcp_identity.py dist/*/relay
       - run: python3 tests/mcp_prompts.py dist/*/relay

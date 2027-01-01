@@ -16,6 +16,7 @@ The packaging script writes a tarball and a SHA-256 file to `dist/`. Extract one
 python3 tests/smoke.py ./relay
 python3 tests/history.py ./relay
 python3 tests/standalone.py ./relay
+python3 tests/restart.py ./relay
 python3 tests/codex.py ./relay
 python3 tests/mcp_identity.py ./relay
 python3 tests/mcp_prompts.py ./relay
@@ -69,4 +70,4 @@ A temporary `UserPromptSubmit` hook confirmed the ID and socket path on the firs
 
 On macOS, the operator observed the original conversation ID and a new socket path after each of at least three reloads. These observations happened after startup. Socket readiness at hook time and the other Linux cases remain unverified on macOS.
 
-Relay ships no automatic recovery hook. Follow the [session recovery instructions](history.md#after-replacing-a-session) when an inbox changes. When repeating these checks, record only whether IDs and paths match, the event source and whether the connection succeeds. Keep identifiers and paths private.
+Claude Code also keeps one file per running session with its current conversation ID and inbox path. On Linux with 2.1.358 the file followed `/clear`, disappeared on exit and named the same conversation after `--resume`. Relay uses it to [restore a name after a restart](sessions.md#restarting-claude-code) and needs no hook. When repeating these checks, record only whether IDs and paths match, the event source and whether the connection succeeds. Keep identifiers and paths private.
