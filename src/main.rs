@@ -7,6 +7,7 @@ mod doctor;
 mod herdr;
 mod history;
 mod link;
+mod mail;
 mod mcp;
 mod network;
 mod session;
@@ -154,9 +155,10 @@ fn prepare_home(dir: &Path, default_home: bool) -> Result<fs::File> {
 
 async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> Result<()> {
     let _lock = prepare_home(dir, custom_home().is_none())?;
+    // A refused database must not leave sockets behind.
+    let s = core::Core::open(&dir.join("relay.sqlite"), host)?;
     let api = bind(&dir.join("api.sock"))?;
     let peer = bind(&dir.join("peer.sock"))?;
-    let s = core::Core::open(&dir.join("relay.sqlite"), host)?;
     eprintln!("relay {} ready at {}", s.borrow().disk.host, dir.display());
     spawn_local(session::run(s.clone()));
     spawn_local(herdr::run(s.clone()));
@@ -170,7 +172,7 @@ async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> 
         tokio::select! {
             _=tokio::signal::ctrl_c()=>break,
             _=term.recv()=>break,
-            _=expiry.tick()=>s.borrow_mut().edit(|d|{d.expire();Ok(())})?,
+            _=expiry.tick()=>s.borrow_mut().edit(|_|Ok(()))?,
             result=api.accept()=>{
                 let (conn,_)=result?;
                 let s=s.clone();

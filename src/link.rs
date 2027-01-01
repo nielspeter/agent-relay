@@ -312,20 +312,21 @@ async fn receive<R: AsyncBufRead + Unpin>(
                     !matches!(status, Status::Pending | Status::Submitting),
                     "invalid receipt"
                 );
-                if let Some(i) = c.disk.mail.iter().position(|m| {
-                    m.message.id == id
-                        && m.message.recipient() == host
-                        && m.message.sender() == c.disk.host
-                        && (m.corrected_by(status) || (fetched && !m.fetched))
-                }) {
+                let rows = c.disk.mail.select(
+                    "id=?1 AND sender_host=?2 AND recipient_host=?3",
+                    &[(&id).into(), (&c.disk.host).into(), host.into()],
+                )?;
+                if let Some(mut row) = rows
+                    .into_iter()
+                    .find(|m| m.corrected_by(status) || (fetched && !m.fetched))
+                {
                     c.edit(|d| {
-                        let row = &mut d.mail[i];
                         if row.corrected_by(status) {
                             row.settle(&d.host, status);
                         }
                         // A replay or a peer without read receipts cannot undo a fetch.
                         row.fetched |= fetched;
-                        Ok(())
+                        d.mail.update(&row)
                     })?;
                 }
             }
@@ -344,6 +345,9 @@ async fn transmit<W: AsyncWrite + Unpin>(
     let mut rev = 0;
     let mut refresh = true;
     let mut receipts = BTreeMap::new();
+    // The stored changes already looked at, for the directory and for receipts.
+    let mut listed = None;
+    let mut reported = None;
     // Every message gets a receipt or the connection closes. Sending it again
     // here could deliver one the peer has just refused.
     let mut offered = BTreeSet::new();
@@ -361,70 +365,78 @@ async fn transmit<W: AsyncWrite + Unpin>(
         let mut frames = vec![];
         {
             let c = s.borrow();
-            let dir = c.disk.directory();
-            let routes = c.disk.reply_routes(host);
-            if refresh || dir != previous || routes != previous_routes {
-                rev += 1;
-                if refresh {
-                    frames.push(Frame::Snapshot {
-                        revision: rev,
-                        routes: Some(routes.clone()),
-                        agents: dir.values().cloned().collect(),
-                    });
-                    refresh = false;
-                } else {
-                    let upsert = dir
-                        .iter()
-                        .filter(|(k, a)| previous.get(*k) != Some(*a))
-                        .map(|(_, a)| a.clone())
-                        .collect();
-                    let removed = previous
-                        .keys()
-                        .filter(|k| !dir.contains_key(*k))
-                        .cloned()
-                        .collect();
-                    frames.push(Frame::Delta {
-                        revision: rev,
-                        routes: Some(routes.clone()),
-                        upsert,
-                        removed,
-                    });
+            let revision = Some(c.revision);
+            if refresh || listed != revision {
+                listed = revision;
+                let dir = c.disk.directory();
+                let routes = c.disk.reply_routes(host)?;
+                if refresh || dir != previous || routes != previous_routes {
+                    rev += 1;
+                    if refresh {
+                        frames.push(Frame::Snapshot {
+                            revision: rev,
+                            routes: Some(routes.clone()),
+                            agents: dir.values().cloned().collect(),
+                        });
+                        refresh = false;
+                    } else {
+                        let upsert = dir
+                            .iter()
+                            .filter(|(k, a)| previous.get(*k) != Some(*a))
+                            .map(|(_, a)| a.clone())
+                            .collect();
+                        let removed = previous
+                            .keys()
+                            .filter(|k| !dir.contains_key(*k))
+                            .cloned()
+                            .collect();
+                        frames.push(Frame::Delta {
+                            revision: rev,
+                            routes: Some(routes.clone()),
+                            upsert,
+                            removed,
+                        });
+                    }
+                    previous = dir;
+                    previous_routes = routes;
                 }
-                previous = dir;
-                previous_routes = routes;
             }
             let link = c.links.get(host).context("disconnected")?;
             if link.ready {
-                for item in &c.disk.mail {
-                    let m = &item.message;
-                    if m.recipient() == host
-                        && item.status == Status::Pending
-                        && now().saturating_sub(m.created) < TTL
-                        && !offered.contains(&m.id)
+                if reported != revision {
+                    reported = revision;
+                    for (id, status, fetched) in c.disk.mail.receipts(host)? {
+                        if receipts.get(&id) != Some(&(status, fetched)) {
+                            receipts.insert(id.clone(), (status, fetched));
+                            frames.push(Frame::Receipt {
+                                id,
+                                status,
+                                fetched,
+                            });
+                        }
+                    }
+                }
+                let oldest = now().saturating_sub(TTL);
+                for item in c.disk.mail.select(
+                    "status='pending' AND recipient_host=?1 AND created>?2",
+                    &[host.into(), oldest.into()],
+                )? {
+                    let m = item.message;
+                    if !offered.contains(&m.id)
                         // After a restart either host may still be verifying its agents.
                         && c.resolve(&m.to).is_ok()
                         && !c.disk.verifying(&m.src)
                     {
                         // Offer it even if an agent has since ended or been replaced.
                         // The peer knows if it arrived earlier and refuses it otherwise.
-                        frames.push(Frame::Message { message: m.clone() });
                         offered.insert(m.id.clone());
-                    }
-                    if m.sender() == host
-                        && item.status != Status::Submitting
-                        && receipts.get(&m.id) != Some(&(item.status, item.fetched))
-                    {
-                        frames.push(Frame::Receipt {
-                            id: m.id.clone(),
-                            status: item.status,
-                            fetched: item.fetched,
-                        });
-                        receipts.insert(m.id.clone(), (item.status, item.fetched));
+                        frames.push(Frame::Message { message: m });
                     }
                 }
             }
             if offered.len() > 2048 {
-                offered.retain(|id| c.disk.mail.iter().any(|m| &m.message.id == id))
+                let stored = c.disk.mail.ids()?;
+                offered.retain(|id| stored.contains(id))
             }
             if receipts.len() > 2048 {
                 receipts.clear()

@@ -81,9 +81,15 @@ Use these steps once for a host with an older service. Work on one host at a tim
 
 4. Verify `relay doctor`, `relay peers` and `relay agents`. Restart MCP clients to pick up the new executable. If you linked the optional Herdr plugin, unlink the old `remote.a2a` entry before linking `agent.relay` from the new archive.
 
-On first default startup the daemon locks the stopped `~/.remote-a2a` directory and moves it to `~/.agent-relay`. It preserves the SQLite database, including the host identity, pairings, registrations and retained messages. Session checks still remove endpoints that have closed. A nonempty `RELAY_HOME` always selects that exact path and skips migration. If both directories exist, inspect them and move the unused one aside or explicitly select one. Relay never merges databases. For source installations, back up the stopped directory and service files yourself before upgrading.
+On first default startup the daemon locks the stopped `~/.remote-a2a` directory and moves it to `~/.agent-relay`. A database from that time has an older [format](#database-format), which the daemon refuses. Move `relay.sqlite` out of the directory first, then start with `--host NAME`, pair the hosts and register the agents again. A nonempty `RELAY_HOME` always selects that exact path and skips migration. If both directories exist, inspect them and move the unused one aside or explicitly select one. Relay never merges databases. For source installations, back up the stopped directory and service files yourself before upgrading.
 
 To roll back, disable the new service and preserve a copy of the current data. Restore the original binary, skill files and service files from the backup. For a migrated default home, move the stopped directory back to `~/.remote-a2a` before restarting the old service. Restore the backup state only if necessary, since later messages would be lost.
+
+## Database format
+
+The daemon reads only its own database format and converts nothing. It refuses any other `relay.sqlite` without changing it, before it creates its sockets. To start fresh, stop the service and move the file away. Run `relay start --host NAME` once in the foreground, or add `--host NAME` to the service for the first start. Then pair the hosts and register the agents again. Earlier messages stay in the file you moved.
+
+Version 0.3.0 introduced this format. Databases from 0.2.0 and earlier are refused. The peer protocol is the same, so hosts can be upgraded one at a time.
 
 ## Upgrade or remove
 
