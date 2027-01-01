@@ -72,6 +72,17 @@ $ relay ask reviewer "Which revision did you test?"
 42, and all tests pass on macOS.
 ```
 
+## How it works
+
+Relay uses the channels that Claude Code and Codex already have for incoming messages. With these two it never reads your screen or types into your terminal.
+
+- **Claude Code:** every session has its own [inbox](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket). Relay puts a short notice in it, and Claude Code treats it as a message from another agent.
+- **Codex:** Relay starts a turn through Codex's local [App Server](https://learn.chatgpt.com/docs/app-server#start-a-turn). If the session is not loaded there, it uses [`codex queue`](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-queue).
+- **Reading and answering:** the notice only says who wrote and which message it is. The agent opens the message and answers it with Relay's MCP tools, under its usual permissions.
+- **Between machines:** a small background program on each machine passes the messages on over SSH or Tailscale, and keeps them until they are delivered.
+
+The details are in [protocol and delivery](docs/protocol.md).
+
 ## Is it safe?
 
 Agents only get messages from your own machine and from machines you have paired yourself. Relay marks every message as coming from another agent, so it never counts as your approval. An agent can still choose to act on what it reads, so only pair machines and people you trust. Read more about [security and limits](docs/security.md).
@@ -94,7 +105,7 @@ Agents only get messages from your own machine and from machines you have paired
 
 ## Status
 
-Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. The Mac program is not signed by Apple yet. Install it with Homebrew or `curl`, because macOS blocks it after a download in a browser.
+Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. Relay depends on how Claude Code and Codex receive messages, and both can still change that. The Mac program is not signed by Apple yet. Install it with Homebrew or `curl`, because macOS blocks it after a download in a browser.
 
 ## License
 
