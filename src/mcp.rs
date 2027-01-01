@@ -29,12 +29,12 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "relay_send",
-        "Start a new message without waiting. Notify the agent at name or name@host. A later reply wakes you. To answer an incoming message use relay_reply.",
+        "Tell the agent at name or name@host something that needs no answer. If you want an answer, now or later, use relay_ask. To answer an incoming message use relay_reply.",
         &["address", "body"],
     ),
     (
         "relay_ask",
-        "Start a question when you need the answer now. Notify the agent at name or name@host and wait up to two minutes. A late reply wakes you.",
+        "Ask the agent at name or name@host for anything that needs an answer, including work you want a result from. Waits up to two minutes. Set wait=false to carry on at once. The answer then wakes you, as does a late one.",
         &["address", "body"],
     ),
     (
@@ -67,6 +67,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
 fn optional(name: &str) -> &'static [&'static str] {
     match name {
         "relay_inbox" => &["id", "sent"],
+        "relay_ask" => &["wait"],
         "relay_history" | "relay_search" => &["with", "since", "limit", "offset"],
         _ => &[],
     }
@@ -78,6 +79,7 @@ fn tools() -> Vec<Value> {
         for &key in required.iter().chain(optional(name)) {
             properties[key] = match key {
                 "sent" => json!({"type":"boolean"}),
+                "wait" => json!({"type":"boolean","default":true}),
                 "with" => json!({"type":"string","description":"Historical peer name or name@host"}),
                 "since" => json!({"type":"string","description":"Look back 30m, 12h or 7d, for example"}),
                 "limit" => json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
@@ -267,6 +269,11 @@ fn action(params: &Value) -> Result<Action> {
             address: get("address")?,
             body: get("body")?,
             timeout: "2m".into(),
+            no_wait: !args
+                .get("wait")
+                .map(|v| v.as_bool().context("wait must be boolean"))
+                .transpose()?
+                .unwrap_or(true),
         },
         "relay_reply" => Action::Reply {
             id: get("id")?,

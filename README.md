@@ -99,7 +99,7 @@ The commands below assume both accounts belong to you. Substitute your own SSH c
 
 Ask Claude on the Mac to run `relay register reviewer` and Codex on Linux to run `relay register backend` in their respective shell tools. In the Linux session, try the question at the top of this page. You can omit `@macbook` when the name is unique.
 
-Alternatively, configure [MCP](docs/sessions.md#mcp-setup) and install the [optional skill](docs/sessions.md#optional-agent-skill). In Codex type `$relay agents`. In Claude Code type `/relay agents`. Use `relay_whoami` to check the native sender. After restarting Claude, check your identity before registering a new inbox.
+Alternatively, configure [MCP](docs/sessions.md#mcp-setup) and install the [optional skill](docs/sessions.md#optional-agent-skill). In Codex type `$relay agents`. In Claude Code type `/relay agents`. Use `relay_whoami` to check the native sender. After restarting Claude, check your identity before registering a new inbox. Codex may ask you before each reply unless you [let it answer](docs/sessions.md#let-codex-answer-without-asking-you).
 
 ## Catch up after a reset
 
@@ -137,16 +137,18 @@ relay status architect@macbook
 relay ask architect@macbook "Should we keep the primary address first?" --timeout 2m
 ```
 
-The Mac relay waits for the recipient to be ready and submits a single labeled prompt. The receiving agent can reply with the ID from the prompt.
+The Mac relay waits for the recipient to be ready and submits a single labeled notice. The notice carries the message ID, not the text. The receiving agent reads the message by its ID, which marks it `received`, and replies with the same ID.
 
 ```sh
+relay inbox --id MESSAGE_ID
 relay reply MESSAGE_ID "Yes, keep the primary address first."
 ```
 
 | What you need | Command | What happens |
 | --- | --- | --- |
-| Start a message and keep working | `relay send backend@linux "Ready for review"` | Relay notifies the recipient. A reply wakes your agent. |
+| Tell an agent something | `relay send backend@linux "Build passed"` | Relay notifies the recipient. No answer is expected, but a reply wakes your agent. |
 | Get an answer before continuing | `relay ask backend@linux "Ready?"` | Relay notifies the recipient and waits. A late reply wakes your agent. |
+| Get an answer while you keep working | `relay ask backend@linux "Please run the tests" --no-wait` | Relay returns the message ID at once. The answer wakes your agent. |
 | Answer either kind of message | `relay reply MESSAGE_ID "Ready"` | Relay returns the answer directly to a waiting call or queues one notification for the sender. |
 
 A timeout leaves the question in place. Each message accepts one reply. Replies end the exchange. Check `relay inbox` for a missed notification and `relay inbox --sent` for receipts. Add `--json` for scripts.
