@@ -8,11 +8,16 @@ If Herdr becomes unreachable, the relay keeps running. Manual mailboxes remain u
 
 For standalone Codex delivery, ensure the service can run `codex queue --help` and uses the same `CODEX_HOME` as the agent. If Codex is installed through a Node version manager, include the directory containing both `codex` and `node` in the service PATH. Set a complete absolute PATH in the Linux environment file or the Mac plist. Restart the service after changes. Registration checks for queue support. Herdr and Claude delivery do not depend on Codex.
 
+## Homebrew
+
+If you installed Relay with Homebrew, run `brew services start agent-relay`. Logs go to `var/log/agent-relay.log` in the Homebrew directory. Use `brew services restart agent-relay` after `brew upgrade`. This service only finds programs in the Homebrew and system directories. If `codex` or `herdr` is installed elsewhere, use one of the setups below. Replace the path of `relay` with the output of `command -v relay`, and add their directories to the PATH.
+
 ## Linux
 
-Review `packaging/agent-relay.service`. Add `--tailscale` after `start` in the installed unit if desired. Set optional environment variables as individual `NAME=value` lines in `~/.config/agent-relay/environment`.
+The install script puts the service files in `~/.local/share/agent-relay`. With Homebrew they are in `$(brew --prefix)/share/agent-relay`. Review `packaging/agent-relay.service` there. Add `--tailscale` after `start` in the installed unit if desired. Set optional environment variables as individual `NAME=value` lines in `~/.config/agent-relay/environment`.
 
 ```sh
+cd ~/.local/share/agent-relay
 mkdir -p ~/.config/systemd/user
 install -m 644 packaging/agent-relay.service ~/.config/systemd/user/
 systemctl --user daemon-reload
@@ -21,16 +26,18 @@ systemctl --user status agent-relay.service
 journalctl --user -u agent-relay.service
 ```
 
-Restart with `systemctl --user restart agent-relay.service`. Check `relay peers` and `relay agents` after reconnection. Check `loginctl show-user "$USER" -p Linger` to see whether the user manager runs outside login sessions.
+Restart with `systemctl --user restart agent-relay.service`. Check `relay peers` and `relay agents` after reconnection. Check `loginctl show-user "$USER" -p Linger` to see whether the user manager runs outside login sessions. With `Linger=no`, Relay stops when you log out. Run `loginctl enable-linger` to keep it running.
 
 Disable with `systemctl --user disable --now agent-relay.service` before switching back to a foreground relay. Remove the installed unit and run `systemctl --user daemon-reload` to finish removal.
 
 ## macOS
 
-Copy `packaging/dev.nielspeter.agent-relay.plist` to `~/Library/LaunchAgents/`. Replace each `__HOME__` placeholder with your absolute home directory. Add any required Herdr variables to the environment dictionary. For Tailscale add a separate `<string>--tailscale</string>` argument immediately after the `start` argument.
+Take the template from `~/.local/share/agent-relay`, or from `$(brew --prefix)/share/agent-relay` with Homebrew. The `sed` command fills in your home directory. Add any required Herdr variables to the environment dictionary. For Tailscale add a separate `<string>--tailscale</string>` argument immediately after the `start` argument.
 
 ```sh
 plist="$HOME/Library/LaunchAgents/dev.nielspeter.agent-relay.plist"
+mkdir -p "$HOME/Library/LaunchAgents"
+sed "s|__HOME__|$HOME|g" ~/.local/share/agent-relay/packaging/dev.nielspeter.agent-relay.plist > "$plist"
 plutil -lint "$plist"
 launchctl bootstrap "gui/$(id -u)" "$plist"
 launchctl print "gui/$(id -u)/dev.nielspeter.agent-relay"

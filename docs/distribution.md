@@ -6,7 +6,7 @@
 | --- | --- |
 | Repository | `nielspeter/agent-relay` |
 | Planned npm package | `@nielspeter/agent-relay` |
-| Planned Homebrew tap and formula | `nielspeter/tap/agent-relay` |
+| Homebrew tap and formula | `nielspeter/tap/agent-relay` |
 | Local executable and MCP server | `relay` |
 | Skill in Codex and Claude Code | `$relay` and `/relay` |
 

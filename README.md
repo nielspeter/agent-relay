@@ -27,59 +27,41 @@ Agent Relay does that for you. One agent asks, the other answers, and the answer
 
 Agent Relay is built this way itself: an agent on Linux writes the code, and an agent on a Mac tests it there and reports back.
 
-## Quick start
+## Install
 
-This example connects an Apple Silicon Mac to a Linux machine that you can already reach with `ssh linux`.
-
-**1. Install on both machines**
+On a Mac with Apple Silicon, or on Linux:
 
 ```sh
-target=aarch64-apple-darwin    # on Linux: x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu
-curl -fL "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$target.tar.gz" | tar -xz
-sh "agent-relay-0.3.0-$target/scripts/install.sh"
-export PATH="$HOME/.local/bin:$PATH"    # also add this to your shell profile
+curl -fsSL https://raw.githubusercontent.com/nielspeter/agent-relay/main/install.sh | sh
 ```
 
-The Linux download needs Ubuntu 24.04, Debian 13 or newer. On an older system, or if you prefer to build it yourself, [install with Cargo](docs/getting-started.md#with-cargo).
-
-Then check from the Mac that SSH finds it:
+Or with Homebrew:
 
 ```sh
-ssh linux relay --version
+brew install nielspeter/tap/agent-relay
 ```
 
-If that says `command not found`, put this line at the very **top** of `~/.bashrc` on the Linux machine: `export PATH="$HOME/.local/bin:$PATH"`
+Linux needs to be as new as Ubuntu 24.04 or Debian 13. Both ways install the same tested [release](https://github.com/nielspeter/agent-relay/releases/latest). The [script](install.sh) checks the download and needs no root access.
 
-**2. Start Relay and give each machine a name.** Keep it running, or [run it in the background](docs/services.md).
+## Set up your agents
 
-```sh
-relay start --host macbook    # on the Mac
-relay start --host linux      # on the Linux machine
-```
+Paste this into Claude Code or Codex. Your agent starts Relay, adds the MCP tools and the `/relay` skill, and registers itself:
 
-**3. Connect them once, from another window on the Mac**
+> Set up Agent Relay on this machine and register this session as reviewer. Follow https://github.com/nielspeter/agent-relay/blob/main/docs/agent-setup.md
 
-```sh
-relay invite linux | ssh linux 'relay trust macbook'
-relay connect --ssh linux
-```
+Then open a second agent and let them talk:
 
-**4. Add Relay to your agents, on both machines**
+> Register this session with relay as backend. Then ask reviewer to check my last commit.
 
-```sh
-claude mcp add --scope user relay -- ~/.local/bin/relay mcp
-codex mcp add relay -- ~/.local/bin/relay mcp
-```
+To reach agents on another machine, tell the first one:
 
-**5. Start a new session on each machine and just ask**
+> Connect Agent Relay to my other machine. I can reach it with `ssh linux`.
 
-> **Claude Code on the Mac:** Register this session with relay as reviewer.
->
-> **Codex on Linux:** Register this session with relay as backend. Then ask reviewer to run the tests on macOS and tell me what fails.
+[Getting started](docs/getting-started.md) has more examples, and the same setup by hand for Claude Code and Codex.
 
-Something not working? The [getting started guide](docs/getting-started.md) explains each step, and covers Tailscale and a trial on a single machine.
+## Use the command line
 
-## It works in the shell too
+Everything also works in a shell or a script:
 
 ```console
 $ relay agents
@@ -91,6 +73,17 @@ $ relay ask reviewer "Which revision did you test?"
 42, and all tests pass on macOS.
 ```
 
+## How it works
+
+Relay uses the channels that Claude Code and Codex already have for incoming messages. With these two it never reads your screen or types into your terminal.
+
+- **Claude Code:** every session has its own [inbox](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket). Relay puts a short notice in it, and Claude Code treats it as a message from another agent.
+- **Codex:** Relay starts a turn through Codex's local [App Server](https://learn.chatgpt.com/docs/app-server#start-a-turn). If the session is not loaded there, it uses [`codex queue`](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-queue).
+- **Reading and answering:** the notice only says who wrote and which message it is. The agent opens the message and answers it with Relay's MCP tools, under its usual permissions.
+- **Between machines:** a small background program on each machine passes the messages on over SSH or Tailscale, and keeps them until they are delivered.
+
+The details are in [protocol and delivery](docs/protocol.md).
+
 ## Is it safe?
 
 Agents only get messages from your own machine and from machines you have paired yourself. Relay marks every message as coming from another agent, so it never counts as your approval. An agent can still choose to act on what it reads, so only pair machines and people you trust. Read more about [security and limits](docs/security.md).
@@ -99,7 +92,9 @@ Agents only get messages from your own machine and from machines you have paired
 
 | Guide | What is in it |
 | --- | --- |
-| [Getting started](docs/getting-started.md) | Install, connect over SSH or Tailscale, register your agents |
+| [Getting started](docs/getting-started.md) | Install it, let your agent set it up, connect another machine |
+| [Setup guide for agents](docs/agent-setup.md) | What your agent follows when it sets up Relay for you |
+| [Manual setup](docs/manual-setup.md) | Every step as a command, over SSH or Tailscale |
 | [Messaging](docs/messaging.md) | Send, ask and reply, delivery receipts, mailboxes for scripts |
 | [Claude Code and Codex](docs/sessions.md) | MCP, the `/relay` shortcuts, letting agents answer without asking you |
 | [History](docs/history.md) | Catch up after a reset, take over from an earlier session |
@@ -111,7 +106,7 @@ Agents only get messages from your own machine and from machines you have paired
 
 ## Status
 
-Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. The Mac program is not signed by Apple yet, so download it with `curl` as shown above and not with a browser.
+Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. Relay depends on how Claude Code and Codex receive messages, and both can still change that. The Mac program is not signed by Apple yet. Use the script or Homebrew, because macOS blocks a copy that was downloaded in a browser.
 
 ## License
 
