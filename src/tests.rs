@@ -965,6 +965,16 @@ async fn the_receiving_host_settles_messages_after_their_sender_ends() {
                 .await
                 .unwrap();
             wait_for(|| statuses(&a) == [Status::Submitted]).await;
+            // Only the sending host owes its agent a notice.
+            b.borrow_mut()
+                .edit(|d| {
+                    let mut row = d.mail[0].clone();
+                    row.status = Status::Queued;
+                    row.settle(&d.host, Status::Rejected);
+                    assert!(row.alert.is_none());
+                    Ok(())
+                })
+                .unwrap();
             live(&a, "alice", true);
             wait_for(|| {
                 let c = b.borrow();
@@ -1015,6 +1025,12 @@ async fn an_unconfirmed_message_is_settled_on_reconnect() {
             online().await;
             wait_for(|| statuses(&a) == [Submitted, Submitted, Rejected]).await;
             assert_eq!(b.borrow().disk.mail.len(), 2);
+            let alerts = |s: &Shared| {
+                let c = s.borrow();
+                let alerts = c.disk.mail.iter().map(|m| m.alert.is_some());
+                alerts.collect::<Vec<_>>()
+            };
+            assert_eq!(alerts(&a), [false, false, true]);
 
             // The same holds when the recipient was replaced meanwhile.
             let alice = live(&a, "alice", false);
@@ -1247,6 +1263,161 @@ async fn an_answered_request_no_longer_needs_a_notice() {
     assert_eq!(c.disk.mail[0].status, Status::Submitted);
     assert_eq!(c.disk.receipt(&c.disk.mail[0]), "answered");
     assert_eq!(c.disk.mail[1].status, Status::Queued);
+}
+
+#[tokio::test]
+async fn failed_messages_notify_their_sender_once() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let alice = live(&s, "alice", false);
+    let bob = live(&s, "bob", false);
+    let send = |from: &Agent, to: &str, body: &str, asked| {
+        s.borrow_mut()
+            .send(from, to, body.into(), asked, None)
+            .unwrap()
+    };
+    let alerts = || {
+        let c = s.borrow();
+        let alerts = c.disk.mail.iter().map(|m| m.alert.is_some());
+        alerts.collect::<Vec<_>>()
+    };
+    let due = || {
+        // Skip the delay.
+        s.borrow_mut()
+            .edit(|d| {
+                d.mail
+                    .iter_mut()
+                    .for_each(|m| m.alert = m.alert.and(Some(0)));
+                Ok(())
+            })
+            .unwrap();
+        let reg = s.borrow().disk.regs["alice"].clone();
+        let notice = delivery::due(&s, &reg);
+        (reg, notice)
+    };
+
+    let first = send(&alice, "bob@home", "private one", true);
+    let second = send(&alice, "bob@home", "private two", false);
+    send(&alice, "bob@home", "read", false);
+    s.borrow_mut()
+        .edit(|d| {
+            d.mail[2].fetched = true;
+            Ok(())
+        })
+        .unwrap();
+    // A failed reply leaves its question open, so it needs no notice.
+    send(&bob, "alice@home", "question", true);
+    let question = s.borrow().disk.mail[3].clone();
+    s.borrow_mut()
+        .send(&alice, "bob@home", "reply".into(), false, Some(&question))
+        .unwrap();
+    end(&s, "bob").await;
+    use Status::*;
+    assert_eq!(
+        statuses(&s),
+        [Rejected, Rejected, Rejected, Submitted, Rejected]
+    );
+    assert_eq!(alerts(), [true, true, true, false, false]);
+    let reg = s.borrow().disk.regs["alice"].clone();
+    assert!(
+        delivery::due(&s, &reg).is_none(),
+        "a receipt may still come"
+    );
+
+    // The sender resumes first and gets one notice for both.
+    end(&s, "alice").await;
+    live(&s, "alice", true);
+    let (reg, notice) = due();
+    let notice = notice.unwrap();
+    for (codex, native) in [(false, true), (false, false), (true, true), (true, false)] {
+        let text = notice.text(codex, native).unwrap();
+        assert!(text.contains("2 messages you sent"), "{text}");
+        assert!(text.contains(&format!("ask {} to bob@home: rejected\n", first.id)));
+        assert!(text.contains(&format!("message {} to bob@home: rejected\n", second.id)));
+        assert!(!text.contains("private") && text.contains("relay_read") == native);
+        let header = "[RELAY_DELIVERY_NOTICE]\nTo: alice@home\nSource: agent-relay\n";
+        assert_eq!(text.starts_with(header), codex);
+    }
+    // Even an unconfirmed notice is never repeated, and it changes no status.
+    let lost = delivery::deliver(&s, &reg, notice, async { anyhow::bail!("lost") }).await;
+    assert!(lost.is_err());
+    assert_eq!(s.borrow().disk.mail[0].status, Rejected);
+    assert!(due().1.is_none());
+
+    // An uncertain message waits longer, and a later receipt cancels the notice.
+    live(&s, "bob", false);
+    let alice = reg.agent.clone();
+    send(&alice, "bob@home", "maybe", false);
+    let bob_reg = s.borrow().disk.regs["bob"].clone();
+    let next = delivery::next(&s, &bob_reg).unwrap();
+    let failed = async { anyhow::bail!("no confirmation") as Result<()> };
+    assert!(delivery::submit(&s, &bob_reg, next, failed).await.is_err());
+    assert_eq!(*statuses(&s).last().unwrap(), Uncertain);
+    assert!(s.borrow().disk.mail.last().unwrap().alert.unwrap() > core::now() + 50);
+    assert!(due().1.is_some());
+    let settle = |status| {
+        s.borrow_mut()
+            .edit(|d| {
+                d.mail.last_mut().unwrap().settle("home", status);
+                Ok(())
+            })
+            .unwrap()
+    };
+    settle(Submitted);
+    assert!(due().1.is_none());
+    // Only a message still on its way can newly fail, so old rows stay quiet.
+    settle(Expired);
+    settle(Rejected);
+    assert!(due().1.is_none());
+
+    // Many failures still make one short notice.
+    for i in 0..12 {
+        send(&alice, "bob@home", &format!("job {i}"), true);
+    }
+    end(&s, "bob").await;
+    let carol = live(&s, "carol", false);
+    send(&carol, "alice@home", "for alice", false);
+    let notice = due().1.unwrap();
+    assert!(
+        matches!(notice, delivery::Notice::Message(_)),
+        "messages first"
+    );
+    let last = s.borrow().disk.mail.len() - 1;
+    set(&s, last, Submitted);
+    let text = due().1.unwrap().text(false, true).unwrap();
+    assert!(text.contains("12 messages") && text.contains("and 2 more in your history"));
+    assert_eq!(text.matches(" to bob@home: rejected").count(), 10);
+}
+
+#[tokio::test]
+async fn a_blocking_ask_that_reports_the_failure_needs_no_notice() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let alice = reg(&s, "alice").await;
+    for (timeout, reported) in [("5s", true), ("1s", false)] {
+        live(&s, "bob", false);
+        let ask = Action::Ask {
+            address: "bob".into(),
+            body: "work".into(),
+            timeout: timeout.into(),
+            no_wait: false,
+        };
+        let fail = async {
+            wait_for(|| !s.borrow().waiting_asks.is_empty()).await;
+            if !reported {
+                wait_for(|| s.borrow().waiting_asks.is_empty()).await;
+            }
+            end(&s, "bob").await;
+        };
+        let (result, ()) = tokio::join!(call(&s, &alice, ask), fail);
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error.contains("Rejected"), reported, "{error}");
+        assert_eq!(error.contains("timed out"), !reported, "{error}");
+        let c = s.borrow();
+        let row = c.disk.mail.last().unwrap();
+        assert_eq!(row.status, Status::Rejected);
+        assert_eq!(row.alert.is_none(), reported);
+    }
 }
 
 #[tokio::test]

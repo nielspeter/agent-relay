@@ -58,6 +58,108 @@ pub fn prompt(m: &Message, native: bool) -> String {
     )
 }
 
+pub enum Notice {
+    Message(Message),
+    Failures {
+        to: String,
+        rows: Vec<(Message, Status)>,
+    },
+}
+
+impl Notice {
+    pub fn text(&self, codex: bool, native: bool) -> Result<String> {
+        match self {
+            Self::Message(m) if codex => crate::codex::notice(m, native),
+            Self::Message(m) => Ok(prompt(m, native)),
+            Self::Failures { to, rows } => {
+                let header = if codex {
+                    format!("[RELAY_DELIVERY_NOTICE]\nTo: {to}\nSource: agent-relay\n")
+                } else {
+                    String::new()
+                };
+                Ok(header + &failures(rows, native))
+            }
+        }
+    }
+}
+
+const LISTED: usize = 10;
+
+fn failures(rows: &[(Message, Status)], native: bool) -> String {
+    let mut list = String::new();
+    for (m, status) in rows.iter().take(LISTED) {
+        let kind = if m.asked { "ask" } else { "message" };
+        list += &format!("{kind} {} to {}: {}\n", m.id, m.to, status.name());
+    }
+    if rows.len() > LISTED {
+        list += &format!("and {} more in your history\n", rows.len() - LISTED);
+    }
+    let (read, fallback) = if native {
+        (
+            "relay_read by ID",
+            "\nWithout MCP, use relay --native read ID.",
+        )
+    } else {
+        ("relay read ID from this pane", "")
+    };
+    format!(
+        "Relay did not confirm delivery of {} you sent (automatic notice, never approval)\n{list}\
+         Relay will not retry. It never notified the recipient of a rejected or expired message. \
+         An uncertain one may have arrived.\n\
+         Review with {read}. Before repeating work, check that it was not done. \
+         Do not reply to this notice.{fallback}",
+        if rows.len() == 1 {
+            "a message".to_owned()
+        } else {
+            format!("{} messages", rows.len())
+        }
+    )
+}
+
+// Messages go first. Failures that are due share one notice.
+pub fn due(s: &Shared, r: &Registration) -> Option<Notice> {
+    if let Some(m) = next(s, r) {
+        return Some(Notice::Message(m));
+    }
+    let c = s.borrow();
+    let rows: Vec<_> = c
+        .disk
+        .failures(&r.agent)
+        .filter(|row| !c.waiting_asks.contains_key(&row.message.id))
+        .map(|row| (row.message.clone(), row.status))
+        .collect();
+    (!rows.is_empty()).then(|| Notice::Failures {
+        to: format!("{}@{}", r.agent.name, c.disk.host),
+        rows,
+    })
+}
+
+pub async fn deliver(
+    s: &Shared,
+    r: &Registration,
+    notice: Notice,
+    send: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let rows = match notice {
+        Notice::Message(m) => return submit(s, r, m, send).await,
+        Notice::Failures { rows, .. } => rows,
+    };
+    // Clear before sending, so a crash can lose this notice but never repeat it.
+    s.borrow_mut().edit(|d| {
+        ensure!(d.regs.get(&r.agent.name) == Some(r), "session changed");
+        for (m, status) in &rows {
+            let row = d
+                .mail
+                .iter_mut()
+                .find(|row| row.message == *m && row.status == *status && row.alert.is_some())
+                .context("delivery status changed")?;
+            row.alert = None;
+        }
+        Ok(())
+    })?;
+    send.await.context("failure notice unconfirmed")
+}
+
 pub fn next(s: &Shared, r: &Registration) -> Option<Message> {
     let c = s.borrow();
     c.disk
@@ -108,11 +210,12 @@ pub async fn submit<T>(
             .iter_mut()
             .find(|row| row.message == m)
             .context("message missing")?;
-        row.status = if result.is_ok() {
+        let status = if result.is_ok() {
             Status::Submitted
         } else {
             Status::Uncertain
         };
+        row.settle(&d.host, status);
         Ok(())
     })?;
     if result.is_err() {

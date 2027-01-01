@@ -103,6 +103,17 @@ pub enum Status {
     Rejected,
 }
 impl Status {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Queued => "queued",
+            Self::Submitting => "submitting",
+            Self::Submitted => "submitted",
+            Self::Uncertain => "uncertain",
+            Self::Expired => "expired",
+            Self::Rejected => "rejected",
+        }
+    }
     pub fn waiting(self) -> bool {
         matches!(self, Self::Pending | Self::Queued)
     }
@@ -144,6 +155,9 @@ pub struct Mail {
     // change the live endpoints on the wire or trust a peer-supplied override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     original_sessions: Option<(String, String)>,
+    // When to tell the local sender that this message failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert: Option<u64>,
 }
 
 impl Mail {
@@ -156,6 +170,24 @@ impl Mail {
                 Some((src, dst)) => src == &question.src && dst == &question.dst,
                 None => m.src == question.dst && m.dst == question.src,
             }
+    }
+
+    // Record a reported status. Only the first failure of a message that was still
+    // on its way owes the sender a notice. A lost reply leaves its question open
+    // instead. The delay lets a read receipt arrive first.
+    pub fn settle(&mut self, host: &str, status: Status) {
+        let active = self.status.waiting() || self.status == Status::Submitting;
+        self.status = status;
+        if status == Status::Submitted {
+            self.alert = None;
+        } else if active
+            && !status.waiting()
+            && self.message.sender() == host
+            && self.message.reply_to.is_none()
+        {
+            let delay = if status == Status::Uncertain { 60 } else { 5 };
+            self.alert = Some(now() + delay);
+        }
     }
 
     // The recipient's host decides the outcome, so its final receipt also
@@ -238,9 +270,9 @@ impl Disk {
                 continue;
             }
             if m.message.recipient() == self.host {
-                m.status = Status::Expired
+                m.settle(&self.host, Status::Expired)
             } else if age >= TTL + RECEIPT_GRACE {
-                m.status = Status::Uncertain
+                m.settle(&self.host, Status::Uncertain)
             }
         }
     }
@@ -255,7 +287,7 @@ impl Disk {
                     && (m.message.dst == r.agent.session
                         || (m.message.sender() == self.host && m.message.src == r.agent.session))
                 {
-                    m.status = Status::Rejected;
+                    m.settle(&self.host, Status::Rejected);
                 }
             }
         }
@@ -272,6 +304,7 @@ impl Disk {
             status,
             fetched: false,
             original_sessions,
+            alert: None,
         };
         // An answer proves the request arrived, so it needs no further notice.
         for request in &mut self.mail {
@@ -386,7 +419,7 @@ impl Core {
         }
         for m in &mut disk.mail {
             if m.status == Status::Submitting {
-                m.status = Status::Uncertain
+                m.settle(&disk.host, Status::Uncertain)
             }
         }
         disk.expire();

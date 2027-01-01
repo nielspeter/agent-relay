@@ -34,7 +34,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "relay_ask",
-        "Ask the agent at name or name@host for anything that needs an answer, including work you want a result from. Waits up to two minutes. Set wait=false to carry on at once. The answer then wakes you, as does a late one.",
+        "Ask the agent at name or name@host for anything that needs an answer, including work you want a result from. Waits up to two minutes. Set wait=false to carry on at once. The answer or a failed delivery then wakes you. So does a late answer.",
         &["address", "body"],
     ),
     (

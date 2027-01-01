@@ -202,10 +202,23 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                 assert json.loads(run("inbox", client=claude)) == []
             # A crashed listener can leave the same socket file behind.
             assert path.is_socket()
-            run("send", "writer", "closed listener", client=sender)
-            until(lambda: "writer@fixture" not in run("agents"))
-            assert json.loads(run("inbox", "--sent", client=sender))[-1]["status"] == "rejected"
-            assert json.loads(run("doctor", "writer@fixture"))["target"]["reason"] == "socket closed"
+            other = path.with_name("asker")
+            asker = dict(env, CLAUDE_CODE_MESSAGING_SOCKET="uds:" + str(other))
+            with listener(other) as waiting:
+                run("register", "asker", client=asker)
+                failed = json.loads(run("ask", "writer", "private request", "--no-wait",
+                                        client=asker))["id"]
+                until(lambda: "writer@fixture" not in run("agents"))
+                assert json.loads(run("doctor", "writer@fixture"))["target"]["reason"] == "socket closed"
+                # The live sender hears once that its request was not delivered.
+                with waiting.accept()[0] as incoming:
+                    incoming.settimeout(3)
+                    prompt = json.load(incoming.makefile("rb"))["message"]["content"]
+                assert f"ask {failed} to writer@fixture: rejected\n" in prompt, prompt
+                assert "private request" not in prompt
+                assert json.loads(run("read", failed, client=asker))["status"] == "rejected"
+                assert not select.select([waiting], [], [], 2.2)[0]
+                run("unregister", "asker")
             path.unlink()
             with listener(path):
                 run("register", "writer", client=claude)

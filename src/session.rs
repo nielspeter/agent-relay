@@ -259,18 +259,18 @@ async fn reconcile(s: &Shared, mut r: Registration) -> Result<()> {
             Ok(())
         })?;
     }
-    let Some(m) = delivery::next(s, &r) else {
+    let Some(notice) = delivery::due(s, &r) else {
         return Ok(());
     };
     let path = match &session {
         Session::Terminal { .. } => return Ok(()),
         Session::Codex { thread } => {
-            let notice = codex::notice(&m, true)?;
+            let text = notice.text(true, true)?;
             let route = codex::prepare(thread).await;
             if matches!(route, codex::Route::Busy) {
                 return Ok(());
             }
-            return delivery::submit(s, &r, m, codex::notify(route, thread, &notice)).await;
+            return delivery::deliver(s, &r, notice, codex::notify(route, thread, &text)).await;
         }
         Session::Claude { path, .. } => path,
     };
@@ -278,7 +278,7 @@ async fn reconcile(s: &Shared, mut r: Registration) -> Result<()> {
     // contains peer data, including any embedded newlines or JSON.
     let mut frame = serde_json::to_vec(&serde_json::json!({
         "type": "user",
-        "message": {"role": "user", "content": delivery::prompt(&m, true)}
+        "message": {"role": "user", "content": notice.text(false, true)?}
     }))?;
     frame.push(b'\n');
     let mut stream = match timeout(Duration::from_secs(2), UnixStream::connect(path)).await? {
@@ -304,7 +304,7 @@ async fn reconcile(s: &Shared, mut r: Registration) -> Result<()> {
         stream.peer_cred()?.uid() == unsafe { libc::geteuid() } && session.verified().is_ok(),
         "Claude socket changed"
     );
-    delivery::submit(s, &r, m, async {
+    delivery::deliver(s, &r, notice, async {
         timeout(Duration::from_secs(3), stream.write_all(&frame)).await??;
         Ok(())
     })

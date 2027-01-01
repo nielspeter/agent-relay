@@ -320,6 +320,22 @@ impl Disk {
         }))
     }
 
+    // Messages this identity sent, now or before a resume, that failed
+    // without anyone reading or answering them.
+    pub fn failures<'a>(&'a self, agent: &Agent) -> impl Iterator<Item = &'a Mail> + 'a {
+        let time = now();
+        self.owned(agent)
+            .into_iter()
+            .flatten()
+            .filter(move |(row, sent)| {
+                *sent
+                    && row.alert.is_some_and(|due| due <= time)
+                    && !row.fetched
+                    && self.answer(&row.message).is_none()
+            })
+            .map(|(row, _)| row)
+    }
+
     fn history_row(&self, row: &Mail, sent: bool, full: bool) -> Value {
         let m = &row.message;
         let mut value = json!({
