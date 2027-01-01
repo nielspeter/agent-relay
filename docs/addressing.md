@@ -1,6 +1,6 @@
-# Addressing Herdr agents
+# Herdr agents and addresses
 
-Starting with relay 0.1.3, use **`workspace`** when the name is unique and **`workspace@hostname`** when the machine matters. `relay agents` lists the full addresses available to you.
+Relay can deliver messages to agents that run in [Herdr](https://herdr.dev) panes. Use **`workspace`** when the name is unique and **`workspace@hostname`** when the machine matters. `relay agents` lists the full addresses available to you.
 
 ## Reading the Herdr sidebar
 
@@ -37,6 +37,18 @@ relay register --pane w2:p1
 Use the actual pane ID shown by `relay local`. Registration looks up the pane's workspace ID in Herdr and uses the workspace label, even if the agent has its own Herdr name. The plugin's publish action follows the same rule. Discovery does not publish other panes.
 
 If a second agent shares that workspace, give it a distinct name with `relay register reviewer --pane PANE_ID`. A duplicate name is rejected. Names are case-sensitive, contain 1–63 ASCII letters, digits, dots, underscores or hyphens, and start with a letter or digit. Choose an explicit name if the workspace label does not fit.
+
+The adapter checks the terminal, the foreground process, its PID and the reported agent session before it delivers anything. Without a recognized agent in the foreground, nothing is delivered. Relay waits while an agent is busy or blocked.
+
+## Herdr plugin
+
+The optional plugin adds an overlay with the directory and an action that publishes the current workspace. Review `herdr-plugin.toml` and `scripts/plugin.sh`, then run this from the extracted release or a source checkout. Keep that directory in place.
+
+```sh
+herdr plugin link "$PWD"
+```
+
+The plugin never starts Relay itself. See [Herdr plugin lifecycle](https://herdr.dev/tui/docs/plugins/).
 
 ## Send, ask and reply
 
@@ -76,4 +88,4 @@ For example, the Linux agent previously registered as `codex@worker` stays reach
 
 To intentionally change a published name, finish active conversations first. Unregistering rejects pending work for that session. A new registration gets a new identity and does not inherit the earlier inbox. To preserve history across a rename, use [explicit recovery by UUID](history.md). If you want to keep the current address, leave the existing registration in place.
 
-See [installation and pairing](../README.md) and [delivery guarantees](protocol.md).
+See [getting started](getting-started.md) and [how delivery works](protocol.md).

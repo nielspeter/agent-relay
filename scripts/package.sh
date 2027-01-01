@@ -13,12 +13,13 @@ mkdir -p dist
 stage=$(mktemp -d "$PWD/dist/.stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 dest="$stage/$name"
-mkdir -p "$dest/scripts" "$dest/docs" "$dest/tests" "$dest/skills/relay" "$dest/packaging"
+mkdir -p "$dest/scripts" "$dest/docs/images" "$dest/tests" "$dest/skills/relay" "$dest/packaging"
 install -m 755 "${2:-target/$target/release/relay}" "$dest/relay"
-cp README.md herdr-plugin.toml "$dest/"
+cp README.md LICENSE herdr-plugin.toml "$dest/"
 cp tests/history.py tests/mcp_prompts.py tests/mcp_identity.py tests/mcp_clients.py tests/install.py tests/smoke.py tests/standalone.py tests/restart.py tests/claude_socket.py tests/codex.py tests/codex_queue.py "$dest/tests/"
 cp skills/relay/SKILL.md "$dest/skills/relay/"
-cp docs/history.md docs/addressing.md docs/protocol.md docs/services.md docs/sessions.md docs/testing.md "$dest/docs/"
+cp docs/getting-started.md docs/messaging.md docs/security.md docs/history.md docs/addressing.md docs/protocol.md docs/services.md docs/sessions.md docs/testing.md "$dest/docs/"
+cp docs/images/relay.svg "$dest/docs/images/"
 cp scripts/plugin.sh scripts/install.sh "$dest/scripts/"
 cp packaging/agent-relay.service packaging/dev.nielspeter.agent-relay.plist "$dest/packaging/"
 cd "$stage"

@@ -39,6 +39,7 @@ with tempfile.TemporaryDirectory() as work:
                 shutil.copyfileobj(binary, file)
             dest.chmod(0o755)
     shutil.copy(templates / "npm/relay", package / "relay")
+    shutil.copy(templates.parent / "LICENSE", package / "LICENSE")
     (package / "package.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (package / "README.md").write_text(
         "# Agent Relay\n\nRun `relay --help` to get started. "

@@ -1,6 +1,6 @@
 # Protocol and delivery
 
-Protocol version 1 supports [two-way messaging over a single SSH connection](../README.md#connect-a-mac-to-linux-over-ssh). The two hosts use a single full-duplex stream. The machine that opens it has no special messaging privileges.
+Protocol version 1 supports [two-way messaging over a single SSH connection](getting-started.md#connect-over-ssh). The two hosts use a single full-duplex stream. The machine that opens it has no special messaging privileges.
 
 ## Local history
 

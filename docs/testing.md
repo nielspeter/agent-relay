@@ -35,7 +35,7 @@ The following checks use installed client programs, temporary homes and local mo
 
 ## Known limitations
 
-A loaded Codex thread can outlive its terminal and still appear `idle`. A submitted message may still be waiting for the agent to read it. Check the [receipt](../README.md#check-a-receipt) before retrying.
+A loaded Codex thread can outlive its terminal and still appear `idle`. A submitted message may still be waiting for the agent to read it. Check the [receipt](messaging.md#receipts) before retrying.
 
 The standalone test changes permissions on a simulated Claude inbox, restarts the daemon, and checks delivery and removal diagnostics. If a registration disappears, check `relay doctor NAME@HOST` and `relay_whoami` before re-registering. A new Claude process normally has a new inbox.
 
