@@ -174,7 +174,10 @@ async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> 
             _=term.recv()=>break,
             _=expiry.tick()=>{
                 if let Err(e) = s.borrow_mut().edit(|_| Ok(())) {
-                    eprintln!("expiry: {e}");
+                    eprintln!(
+                        "Could not remove expired messages. Relay will retry in {} seconds. {e}",
+                        expiry.period().as_secs()
+                    );
                 }
             }
             result=api.accept()=>{
