@@ -321,7 +321,7 @@ async fn receive<R: AsyncBufRead + Unpin>(
                     c.edit(|d| {
                         let row = &mut d.mail[i];
                         if row.corrected_by(status) {
-                            row.status = status;
+                            row.settle(&d.host, status);
                         }
                         // A replay or a peer without read receipts cannot undo a fetch.
                         row.fetched |= fetched;

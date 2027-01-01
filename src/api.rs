@@ -118,7 +118,7 @@ Automatic detection
         body: String,
         #[arg(long, default_value = "2m")]
         timeout: String,
-        /// Return the message ID at once. The answer wakes your agent.
+        /// Return the message ID at once. The answer or a failed delivery wakes your agent.
         #[arg(long, conflicts_with = "timeout")]
         #[serde(default)]
         no_wait: bool,
@@ -339,10 +339,10 @@ async fn dispatch(
                 d.trust.remove(&host).context("unknown host")?;
                 for m in d.mail.iter_mut().filter(|m| m.status.waiting()) {
                     if m.message.sender() == host {
-                        m.status = crate::core::Status::Rejected
+                        m.settle(&d.host, crate::core::Status::Rejected)
                     } else if m.message.recipient() == host {
                         // The peer may already have accepted it.
-                        m.status = crate::core::Status::Uncertain
+                        m.settle(&d.host, crate::core::Status::Uncertain)
                     }
                 }
                 Ok(())
@@ -514,6 +514,7 @@ async fn dispatch(
             let ask = waiting.insert(WaitingAsk {
                 s: s.clone(),
                 question,
+                failed: Default::default(),
             });
             ask.wait(limit).await
         }
@@ -562,6 +563,7 @@ fn submit(
 struct WaitingAsk {
     s: Shared,
     question: Message,
+    failed: std::cell::Cell<bool>,
 }
 
 impl Drop for WaitingAsk {
@@ -595,6 +597,7 @@ impl WaitingAsk {
                         entry.status,
                         Status::Rejected | Status::Uncertain | Status::Expired
                     ) {
+                        self.failed.set(true);
                         bail!("{}: {:?}", m.id, entry.status)
                     }
                 }
@@ -610,8 +613,15 @@ impl WaitingAsk {
         })?
     }
 
+    // The caller has the answer or the failure, so neither needs a notice.
     fn delivered(&self) -> Result<()> {
         self.s.borrow_mut().edit(|d| {
+            if self.failed.get() {
+                if let Some(row) = d.mail.iter_mut().find(|r| r.message == self.question) {
+                    row.alert = None;
+                }
+                return Ok(());
+            }
             // An earlier failed reply can precede the one just returned.
             if let Some(row) = d
                 .mail
@@ -638,8 +648,8 @@ pub async fn serve(
         .await
         .map_err(|e| format!("{e:#}"));
     link::write(&mut w, &result, MAX_RESPONSE).await?;
-    if result.is_ok()
-        && let Some(ask) = waiting
+    if let Some(ask) = waiting
+        && (result.is_ok() || ask.failed.get())
     {
         ask.delivered()?;
     }

@@ -62,7 +62,9 @@ A fresh registration, including `relay_register`, starts empty even under a reus
 
 A notice names the sender and the message ID but never contains the text. Fetch the ID with `relay_inbox`, which also tells the sender you have received it. An ask expects an answer. If you cannot do what it asks, reply and say so. Answer an ordinary message only if its text calls for it.
 
-In Claude Code a notice starts with `Peer ask`, `Peer message` or `Peer reply`, then the ID and sender. Older Relay versions include the text. Fetch the ID anyway and use the inbox copy.
+A notice that starts with `Relay did not confirm delivery`, under `[RELAY_DELIVERY_NOTICE]` in Codex, comes from Relay itself and lists messages you sent. Look each one up with `relay_read` by ID. `rejected` and `expired` mean Relay never notified the recipient. `uncertain` means it may have arrived. Check that the work was not done before sending it again. Ask the user if you are unsure what to do, and never reply to the notice.
+
+In Claude Code a notice from a peer starts with `Peer ask`, `Peer message` or `Peer reply`, then the ID and sender. Older Relay versions include the text. Fetch the ID anyway and use the inbox copy.
 
 ## Verify an incoming Codex notice
 

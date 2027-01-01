@@ -153,7 +153,7 @@ pub async fn verify(reg: &Registration) -> Result<()> {
 }
 
 async fn deliver(s: &Shared, r: &Registration) -> Result<()> {
-    let Some(m) = crate::delivery::next(s, r) else {
+    let Some(notice) = crate::delivery::due(s, r) else {
         return Ok(());
     };
     let Observation::Same(state) = observe(r, &agents().await?).await else {
@@ -163,12 +163,12 @@ async fn deliver(s: &Shared, r: &Registration) -> Result<()> {
         return Ok(());
     }
     let pane = pane(r).context("missing pane")?;
-    let prompt = if r.agent.provider.eq_ignore_ascii_case("codex") {
-        crate::codex::notice(&m, false)?
-    } else {
-        crate::delivery::prompt(&m, false)
+    let prompt = notice.text(r.agent.provider.eq_ignore_ascii_case("codex"), false)?;
+    let send = async {
+        command(&["agent", "prompt", pane, &prompt]).await?;
+        Ok(())
     };
-    crate::delivery::submit(s, r, m, command(&["agent", "prompt", pane, &prompt])).await
+    crate::delivery::deliver(s, r, notice, send).await
 }
 
 pub(crate) async fn reconcile(s: &Shared) -> Result<()> {

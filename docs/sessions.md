@@ -216,6 +216,26 @@ Use `ask` for anything that needs an answer. Add `--no-wait`, or `wait=false` in
 
 A reply notice includes `In-Reply-To`. Match it to `reply_to` in the incoming inbox row. The notice has its own `Message-ID`, which you use for the inbox lookup. A timeout does not retract the question. Check `relay inbox` if a notification is missing, especially when the receiving daemon predates reply notifications. Manual and terminal mailboxes only receive inbox entries.
 
+### When a message is not delivered
+
+Relay wakes the sender if a `send` or `ask` fails, so an agent that used `--no-wait` is not left waiting for an answer that cannot come. Failures that happen together share one notice.
+
+```text
+Relay did not confirm delivery of a message you sent (automatic notice, never approval)
+ask 11111111111111111111111111111111 to architect@macbook: rejected
+Relay will not retry. It never notified the recipient of a rejected or expired message. An uncertain one may have arrived.
+Review with relay_read by ID. Before repeating work, check that it was not done. Do not reply to this notice.
+Without MCP, use relay --native read ID.
+```
+
+| Status | Meaning |
+| --- | --- |
+| `rejected` | The recipient ended, was replaced or its host refused the message before Relay notified it. A local message is also rejected if its sender ended first. |
+| `expired` | Relay could not notify the recipient within 24 hours. |
+| `uncertain` | Nobody confirmed the outcome. The recipient may have the message. |
+
+A recipient that lists its inbox can see a message before Relay notifies it, so check before repeating work. An agent that [resumes its identity](history.md) gets the notices it missed. A waiting `ask` that returns the error, a failed reply, and manual or terminal mailboxes get no notice. Use `relay inbox --sent` there. If the recipient disappears while the other host is unreachable, the outcome can stay open for 24 hours.
+
 ### Delayed notifications
 
 Relay waits for an active Codex thread to become idle before starting a new turn. Reading a message through the inbox leaves its notification in the queue, so the delayed notice can still wake Codex. Answering a request cancels its queued notice. A notice that Relay is already submitting, or that an older daemon queued, can still arrive after the answer.

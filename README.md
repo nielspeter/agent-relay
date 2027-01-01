@@ -148,7 +148,7 @@ relay reply MESSAGE_ID "Yes, keep the primary address first."
 | --- | --- | --- |
 | Tell an agent something | `relay send backend@linux "Build passed"` | Relay notifies the recipient. No answer is expected, but a reply wakes your agent. |
 | Get an answer before continuing | `relay ask backend@linux "Ready?"` | Relay notifies the recipient and waits. A late reply wakes your agent. |
-| Get an answer while you keep working | `relay ask backend@linux "Please run the tests" --no-wait` | Relay returns the message ID at once. The answer wakes your agent. |
+| Get an answer while you keep working | `relay ask backend@linux "Please run the tests" --no-wait` | Relay returns the message ID at once. The answer or a [failed delivery](docs/sessions.md#when-a-message-is-not-delivered) wakes your agent. |
 | Answer either kind of message | `relay reply MESSAGE_ID "Ready"` | Relay returns the answer directly to a waiting call or queues one notification for the sender. |
 
 A timeout leaves the question in place. Each message accepts one reply. Replies end the exchange. Check `relay inbox` for a missed notification and `relay inbox --sent` for receipts. Add `--json` for scripts.
