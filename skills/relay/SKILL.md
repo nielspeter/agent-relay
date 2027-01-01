@@ -47,7 +47,7 @@ Use `relay -h` for a quick start or `relay register -h` for examples. When asked
 - In Herdr, `relay register` uses the workspace name. Confirm the pane belongs to this task before selecting an explicit `--pane`.
 - Outside Herdr, Claude Code uses its inbox socket.
 - Standalone Codex uses its thread ID. The states `loaded` and `unloaded` describe the local App Server. A thread can remain loaded after closing its terminal. `registered` means the state is unknown. A Codex registration persists until `relay unregister my-name`. Closing the terminal leaves the thread registered.
-- A regular terminal gets an inbox. Use `relay inbox` to check it. Terminal and Claude registrations normally disappear when their session ends.
+- A regular terminal gets an inbox. Use `relay inbox` to check it. Terminal and Claude registrations normally disappear when their session ends. A restarted Claude Code conversation gets its name and history back by itself. Check `relay_whoami` before registering again.
 - An unsupported headless process needs a manual mailbox and its original private token. Keep tokens, thread IDs, socket paths and pairing keys private.
 
 ## Catch up after a reset
@@ -56,7 +56,7 @@ Only on request, verify `relay_whoami`, then list previews with `relay_history` 
 
 CLI equivalents are `relay history --with reviewer@mac --since 1d`, `relay search "build passed"` and `relay read ID`. Use `--native` for MCP's native identity inside Herdr. History covers seven days on this host and leaves receipts unchanged. Use the current inbox to verify a live notice.
 
-A fresh registration, including `relay_register`, starts empty even under a reused name. If the owner wants a previous identity back, stop before registering. Only on explicit owner instruction use the local CLI in the intended session, e.g. `relay --native register reviewer --resume` for native MCP. If ambiguous, show the owner the adapter, message count, last activity and last message ID prefix from `relay identities`. Have the owner select the inactive identity before using `--resume-id UUID`. Never choose one by guessing or retire an active session to free the name. After explicit same-address recovery, check the inbox for unanswered requests marked `recovered`. Verify them like any live request. Never answer from history alone. A new reply can reach the recovered agent if both hosts support recovery.
+A fresh registration, including `relay_register`, starts empty even under a reused name. Registering the name the session already has changes nothing. If the owner wants a previous identity back, stop before registering. Only on explicit owner instruction use the local CLI in the intended session, e.g. `relay --native register reviewer --resume` for native MCP. If ambiguous, show the owner the adapter, message count, last activity and last message ID prefix from `relay identities`. Have the owner select the inactive identity before using `--resume-id UUID`. Never choose one by guessing or retire an active session to free the name. After explicit same-address recovery, check the inbox for unanswered requests marked `recovered`. Verify them like any live request. Never answer from history alone. A new reply can reach the recovered agent if both hosts support recovery.
 
 ## Read an incoming notice
 

@@ -267,6 +267,12 @@ async fn dispatch(
 ) -> Result<Value> {
     use Action::*;
     let host = s.borrow().disk.host.clone();
+    // A restarted session may call before the daemon has noticed it.
+    if let Some(Session::Claude { path, .. }) = &who.session
+        && let Err(e) = crate::session::restore(s, Some(path)).await
+    {
+        eprintln!("session restore: {e}");
+    }
     match action {
         Doctor { address, tailscale } => Ok(crate::doctor::report(s, address, tailscale).await),
         Agents => {
@@ -412,28 +418,26 @@ async fn dispatch(
                     .register(name.context("provide a name outside Herdr")?)
                     .await?
             };
-            reg.agent.check()?;
-            s.borrow_mut().edit(|d| {
-                ensure!(d.regs.len() < 128, "directory full");
-                ensure!(
-                    !d.regs.contains_key(&reg.agent.name),
-                    "name taken. Choose a different name"
-                );
-                ensure!(
-                    manual
-                        || !d.regs.values().any(|r| r.agent.adapter == reg.agent.adapter
-                            && if reg.agent.adapter == "herdr" {
-                                herdr::pane(r) == herdr::pane(&reg)
-                            } else {
-                                r.binding == reg.binding
-                            }),
-                    "session already registered"
-                );
-                d.identities
-                    .bind(&reg.agent, resume, resume_id.as_deref())?;
-                d.regs.insert(reg.agent.name.clone(), reg.clone());
-                Ok(())
-            })?;
+            {
+                let c = s.borrow();
+                // Agents often register again after a restart. The name may
+                // already be back, so confirm it instead of refusing it.
+                if c.disk.regs.get(&reg.agent.name).is_some_and(|r| {
+                    !manual
+                        && r.agent.adapter == reg.agent.adapter
+                        && r.binding == reg.binding
+                        && resume_id
+                            .as_ref()
+                            .is_none_or(|key| c.disk.identities.is(&r.agent.session, key))
+                }) {
+                    return Ok(json!(format!("{}@{host}", reg.agent.name)));
+                }
+            }
+            s.borrow_mut().publish(&reg, resume, resume_id.as_deref())?;
+            // Note the conversation now, in case the session ends right away.
+            if let Err(e) = crate::session::restore(s, None).await {
+                eprintln!("session restore: {e}");
+            }
             if recovering {
                 eprintln!(
                     "resumed local history for {}@{host} via {}",
@@ -448,8 +452,13 @@ async fn dispatch(
         }
         Unregister { name } => {
             let mut c = s.borrow_mut();
-            let reg = c.disk.regs.get(&name).context("unknown agent")?.clone();
-            c.unpublish(&reg, "explicit unregister")?;
+            let reg = c.disk.regs.get(&name).cloned();
+            // This also covers a session that already ended but could return.
+            let held = c.edit(|d| Ok(d.identities.forget(&name)))?;
+            ensure!(held || reg.is_some(), "unknown agent");
+            if let Some(reg) = reg {
+                c.unpublish(&reg, "explicit unregister")?;
+            }
             Ok(json!("unpublished"))
         }
         Whoami => Ok(json!(format!("{}@{host}", caller(s, &who).await?.name))),

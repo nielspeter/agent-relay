@@ -1,5 +1,5 @@
 //! Local standalone bindings. Only the public Agent crosses the peer link.
-use crate::{codex, core::*, delivery};
+use crate::{claude, codex, core::*, delivery};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -246,6 +246,89 @@ impl Session {
     }
 }
 
+// Restarting Claude Code gives the same conversation a new inbox. Give it its
+// name and history back. Only an exact, unambiguous match counts.
+pub(crate) async fn restore(s: &Shared, caller: Option<&Path>) -> Result<()> {
+    let inboxes = || -> Vec<(Registration, PathBuf)> {
+        let c = s.borrow();
+        let regs = c.disk.regs.values();
+        regs.filter_map(|r| match serde_json::from_str(&r.binding).ok()? {
+            Session::Claude { path, .. } if r.agent.adapter == "claude" => Some((r.clone(), path)),
+            _ => None,
+        })
+        .collect()
+    };
+    let verified = |r: &Registration| {
+        let session: Session = serde_json::from_str(&r.binding)?;
+        Ok::<_, anyhow::Error>(session.verified().err())
+    };
+    if caller.is_some_and(|path| {
+        inboxes()
+            .iter()
+            .any(|(r, p)| p == path && matches!(verified(r), Ok(None)))
+    }) {
+        return Ok(());
+    }
+    let running = claude::running();
+    for (r, path) in inboxes() {
+        if let Some(reason) = verified(&r)? {
+            s.borrow_mut().unpublish(&r, reason)?;
+        } else if !running.iter().any(|x| x.socket == path)
+            && running.iter().any(|x| {
+                let c = s.borrow();
+                c.disk.identities.holds(&r.agent.session, &x.conversation)
+            })
+            && UnixStream::connect(&path)
+                .await
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+        {
+            // The old process crashed without removing its socket.
+            s.borrow_mut().unpublish(&r, "socket closed")?;
+        } else if let Some(live) = running.iter().find(|x| x.socket == path) {
+            let (session, conversation) = (&r.agent.session, &live.conversation);
+            let mut c = s.borrow_mut();
+            if c.disk.identities.may_hold(session, conversation) {
+                c.edit(|d| {
+                    d.identities.hold(session, conversation);
+                    Ok(())
+                })?;
+            }
+        }
+    }
+    let taken = inboxes();
+    for live in &running {
+        let twins = running
+            .iter()
+            .filter(|x| x.conversation == live.conversation);
+        if twins.count() > 1 || taken.iter().any(|(_, path)| *path == live.socket) {
+            continue;
+        }
+        let lost = s.borrow().disk.identities.lost(&live.conversation);
+        let Some((key, name)) = lost else { continue };
+        if s.borrow().disk.regs.contains_key(&name) {
+            continue;
+        }
+        let Ok(socket) = checked_socket(&live.socket) else {
+            continue;
+        };
+        if UnixStream::connect(&live.socket).await.is_err() {
+            continue;
+        }
+        let session = Session::Claude {
+            path: live.socket.clone(),
+            stamp: socket_stamp(&socket),
+        };
+        let reg = session.register(name.clone()).await?;
+        let mut c = s.borrow_mut();
+        c.publish(&reg, false, Some(&key))?;
+        eprintln!(
+            "restored {name}@{} (claude): its conversation was restarted",
+            c.disk.host
+        );
+    }
+    Ok(())
+}
+
 async fn reconcile(s: &Shared, mut r: Registration) -> Result<()> {
     let session: Session = serde_json::from_str(&r.binding)?;
     let session = match session.verified() {
@@ -359,6 +442,9 @@ pub(crate) async fn refresh_codex(s: &Shared) -> Result<()> {
 pub async fn run(s: Shared) {
     let mut next_check = tokio::time::Instant::now();
     loop {
+        if let Err(e) = restore(&s, None).await {
+            eprintln!("session restore: {e}");
+        }
         let regs = s
             .borrow()
             .disk

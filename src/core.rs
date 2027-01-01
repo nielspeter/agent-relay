@@ -443,6 +443,34 @@ impl Core {
         }
         Ok(r)
     }
+    pub fn publish(
+        &mut self,
+        reg: &Registration,
+        resume: bool,
+        selected: Option<&str>,
+    ) -> Result<()> {
+        reg.agent.check()?;
+        self.edit(|d| {
+            ensure!(d.regs.len() < 128, "directory full");
+            ensure!(
+                !d.regs.contains_key(&reg.agent.name),
+                "name taken. Choose a different name"
+            );
+            ensure!(
+                reg.agent.adapter == "manual"
+                    || !d.regs.values().any(|r| r.agent.adapter == reg.agent.adapter
+                        && if reg.agent.adapter == "herdr" {
+                            crate::herdr::pane(r) == crate::herdr::pane(reg)
+                        } else {
+                            r.binding == reg.binding
+                        }),
+                "session already registered"
+            );
+            d.identities.bind(&reg.agent, resume, selected)?;
+            d.regs.insert(reg.agent.name.clone(), reg.clone());
+            Ok(())
+        })
+    }
     // An adapter can be awaiting I/O when a new session takes the name.
     pub fn unpublish(&mut self, reg: &Registration, reason: &'static str) -> Result<()> {
         let name = &reg.agent.name;
