@@ -181,13 +181,13 @@ trust_level = "trusted"
             assert relay("whoami", **session) == "receiver@fixture"
             info = json.loads(relay("doctor", "receiver"))
             assert info["codex_queue_available"] and thread not in str(info)
-            assert info["target"]["state"] == ("loaded" if native else "registered"), info
+            assert info["target"]["state"] == ("idle" if native else "registered"), info
             if native:
                 other = "12345678-9abc-7000-8000-0123456789ab"
                 relay("register", "absent", CODEX_THREAD_ID=other)
                 for _ in range(120):
                     states = {a["address"]:a["state"] for a in json.loads(relay("--json","agents"))}
-                    if states == {"receiver@fixture":"loaded", "absent@fixture":"unloaded"}:
+                    if states == {"receiver@fixture":"idle", "absent@fixture":"unloaded"}:
                         break
                     time.sleep(0.1)
                 else:

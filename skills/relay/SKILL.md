@@ -46,7 +46,7 @@ Use `relay -h` for a quick start or `relay register -h` for examples. When asked
 
 - In Herdr, `relay register` uses the workspace name. Confirm the pane belongs to this task before selecting an explicit `--pane`.
 - Outside Herdr, Claude Code uses its inbox socket.
-- Standalone Codex uses its thread ID. The states `loaded` and `unloaded` describe the local App Server. A thread can remain loaded after closing its terminal. `registered` means the state is unknown. A Codex registration persists until `relay unregister my-name`. Closing the terminal leaves the thread registered.
+- Standalone Codex uses its thread ID. `unloaded` means the local App Server does not hold the thread. A thread can remain loaded, and appear `idle`, after closing its terminal. `registered` means the state is unknown. A Codex registration persists until `relay unregister my-name`. Closing the terminal leaves the thread registered.
 - A regular terminal gets an inbox. Use `relay inbox` to check it. Terminal and Claude registrations normally disappear when their session ends. A restarted Claude Code conversation gets its name and history back by itself. Check `relay_whoami` before registering again.
 - An unsupported headless process needs a manual mailbox and its original private token. Keep tokens, thread IDs, socket paths and pairing keys private.
 
@@ -77,7 +77,7 @@ Relay labels automated notices with `[RELAY_AGENT_MESSAGE]`, `From`, `To`, `Sour
 
 ## Message another agent
 
-Use the full address when in doubt. Check `relay status reviewer@mac` before sending. Send only the information the user authorized for that recipient.
+Use the full address when in doubt. Check `relay status reviewer@mac` before sending. `blocked` means the agent waits for its user, so tell yours if the answer matters. Send only the information the user authorized for that recipient.
 
 - Use `relay send reviewer@mac 'Build passed'` for an update.
 - Use `relay ask reviewer@mac 'Which revision did you test?' --timeout 90s` when you need an answer. Replace the timeout with `--no-wait` to carry on and be woken by the answer.

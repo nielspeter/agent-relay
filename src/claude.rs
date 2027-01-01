@@ -18,6 +18,20 @@ pub struct Running {
     pub socket: PathBuf,
     #[serde(default)]
     entrypoint: String,
+    #[serde(default)]
+    status: String,
+}
+
+impl Running {
+    pub fn state(&self) -> &'static str {
+        match self.status.as_str() {
+            "busy" => "working",
+            "idle" => "idle",
+            // An approval, a question or another dialog is open.
+            "waiting" => "blocked",
+            _ => "available",
+        }
+    }
 }
 
 fn directory() -> Option<PathBuf> {
@@ -98,10 +112,20 @@ mod tests {
         let expected = Running {
             pid,
             entrypoint: String::new(),
+            status: "busy".into(),
             conversation: id.into(),
             socket: "/run/7.sock".into(),
         };
         assert_eq!(running_in(&dir), [expected]);
+        for (status, state) in [
+            ("busy", "working"),
+            ("idle", "idle"),
+            ("waiting", "blocked"),
+            ("new word", "available"),
+        ] {
+            fs::write(dir.join("1.json"), good.replace("busy", status)).unwrap();
+            assert_eq!(running_in(&dir)[0].state(), state);
+        }
         mode(&dir, 0o777);
         assert!(running_in(&dir).is_empty());
     }

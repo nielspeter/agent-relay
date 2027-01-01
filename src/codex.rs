@@ -3,7 +3,7 @@ use crate::core::{Message, uid, valid};
 use anyhow::{Context, Result, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -151,15 +151,12 @@ async fn connect(path: &Path) -> Result<Socket> {
     Ok(ws)
 }
 
-// One bounded metadata query for all registrations. Absence from the list
-// only says that this App Server isn't holding the thread.
-async fn loaded_at(path: &Path) -> Result<BTreeSet<String>> {
-    let mut ws = connect(path).await?;
+async fn loaded(ws: &mut Socket) -> Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
     let mut cursor = Value::Null;
     for seq in 2..=65 {
         let page = rpc(
-            &mut ws,
+            ws,
             seq,
             "thread/loaded/list",
             json!({"limit":128,"cursor":cursor}),
@@ -180,17 +177,51 @@ async fn loaded_at(path: &Path) -> Result<BTreeSet<String>> {
     anyhow::bail!("incomplete loaded thread list")
 }
 
-pub fn state(loaded: Option<&BTreeSet<String>>, thread: &str) -> &'static str {
-    match loaded {
-        Some(ids) if ids.contains(thread) => "loaded",
-        Some(_) => "unloaded",
+fn activity(status: &Value) -> &'static str {
+    let waiting = |flag: &Value| flag == "waitingOnApproval" || flag == "waitingOnUserInput";
+    match status["type"].as_str() {
+        Some("idle") => "idle",
+        Some("active") => match status["activeFlags"].as_array() {
+            Some(flags) if flags.iter().any(waiting) => "blocked",
+            _ => "working",
+        },
+        Some("notLoaded") => "unloaded",
+        _ => "loaded",
+    }
+}
+
+pub type States = BTreeMap<String, &'static str>;
+
+// One bounded connection for all registrations. A thread missing from the list
+// only says that this App Server isn't holding it.
+async fn states_at(path: &Path, threads: &[String]) -> Result<States> {
+    let mut ws = connect(path).await?;
+    let loaded = loaded(&mut ws).await?;
+    let mut states = States::new();
+    for (seq, thread) in (66..).zip(threads) {
+        let mut state = "unloaded";
+        if loaded.contains(thread) {
+            let params = json!({"threadId":thread,"includeTurns":false});
+            state = match rpc(&mut ws, seq, "thread/read", params).await {
+                Ok(result) => activity(&result["thread"]["status"]),
+                Err(_) => "loaded",
+            };
+        }
+        states.insert(thread.clone(), state);
+    }
+    Ok(states)
+}
+
+pub fn state(states: Option<&States>, thread: &str) -> &'static str {
+    match states {
+        Some(states) => states.get(thread).copied().unwrap_or("unloaded"),
         None => "registered",
     }
 }
 
-pub async fn loaded() -> Option<BTreeSet<String>> {
+pub async fn states(threads: &[String]) -> Option<States> {
     let path = control_socket()?;
-    timeout(Duration::from_secs(2), loaded_at(&path))
+    timeout(Duration::from_secs(2), states_at(&path, threads))
         .await
         .ok()?
         .ok()
@@ -279,6 +310,28 @@ mod tests {
     use tokio::net::UnixListener;
 
     const THREAD: &str = "12345678-9abc-7000-8000-0123456789ab";
+
+    #[test]
+    fn a_waiting_thread_is_blocked() {
+        for (status, expected) in [
+            (json!({"type":"idle"}), "idle"),
+            (json!({"type":"active","activeFlags":[]}), "working"),
+            (
+                json!({"type":"active","activeFlags":["waitingOnApproval"]}),
+                "blocked",
+            ),
+            (
+                json!({"type":"active","activeFlags":["waitingOnUserInput"]}),
+                "blocked",
+            ),
+            (json!({"type":"active","activeFlags":["new"]}), "working"),
+            (json!({"type":"notLoaded"}), "unloaded"),
+            (json!({"type":"systemError"}), "loaded"),
+            (Value::Null, "loaded"),
+        ] {
+            assert_eq!(activity(&status), expected);
+        }
+    }
 
     #[test]
     fn notice_requires_unambiguous_metadata() {

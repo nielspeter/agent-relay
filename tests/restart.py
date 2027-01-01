@@ -1,4 +1,4 @@
-"""Restart simulated Claude Code conversations and check who gets a name back."""
+"""Simulate Claude Code sessions. Check their state and who keeps a name after a restart."""
 import json
 import os
 from pathlib import Path
@@ -46,13 +46,18 @@ class Session:
         self.inbox.listen()
         self.record = records / f"{self.process.pid}.json"
         self.entrypoint = entrypoint
-        self.switch(conversation)
+        self.conversation = conversation
+        self.write()
         self.client = dict(env, CLAUDE_CODE_MESSAGING_SOCKET=str(self.path))
 
     def switch(self, conversation):
+        self.conversation = conversation
+        self.write()
+
+    def write(self, status="idle"):
         self.record.write_text(json.dumps(dict(
-            pid=self.process.pid, sessionId=conversation, messagingSocketPath=str(self.path),
-            entrypoint=self.entrypoint, status="idle")))
+            pid=self.process.pid, sessionId=self.conversation, messagingSocketPath=str(self.path),
+            entrypoint=self.entrypoint, status=status)))
 
     def call(self, *args, **options):
         return run(*args, client=self.client, **options)
@@ -77,7 +82,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
     daemon = sp.Popen([binary, "start", "--host", "fixture"], env=env, stderr=sp.DEVNULL)
     try:
         until(lambda: sp.run([binary, "peers"], env=env, capture_output=True).returncode == 0)
-        run("register", "sender", "--manual")
+        token = run("register", "sender", "--manual")
         # Closing right after registering is enough to remember the conversation.
         keeper = Session(a)
         keeper.call("register", "keeper")
@@ -139,6 +144,20 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         newer = Session(d)
         until(lambda: listed("keeper"))
 
+        # The directory shows what a session is doing.
+        sender = dict(env, RELAY_SESSION=token)
+        for status, state in (("busy", "working"), ("waiting", "blocked")):
+            newer.write(status)
+            until(lambda: json.loads(run("status", "keeper"))["state"] == state)
+            sent = json.loads(run("ask", "keeper", "question", "--no-wait", client=sender))
+            assert ("warning" in sent) == (state == "blocked"), sent
+            p = sp.run([binary, "ask", "keeper", "question", "--timeout", "1s"], env=sender,
+                       text=True, capture_output=True)
+            hint = "blocked, waiting for its user" if state == "blocked" else "still working"
+            assert p.returncode and f"keeper@fixture is {hint}" in p.stderr, p.stderr
+        newer.write("something new")
+        until(lambda: json.loads(run("status", "keeper"))["state"] == "available")
+
         # An explicit unregister is final, before or after the session ends.
         run("unregister", "keeper")
         newer.exit()
@@ -154,7 +173,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
             session.exit()
         public = run("--json", "identities") + run("--json", "agents")
         assert not any(conversation in public for conversation in (a, b, c, d))
-        print("Restarts, copies, conversation switches, crashes and explicit removal passed")
+        print("States, restarts, copies, conversation switches, crashes and explicit removal passed")
     finally:
         daemon.terminate()
         daemon.wait(timeout=5)
