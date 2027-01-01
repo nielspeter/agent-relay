@@ -329,14 +329,12 @@ impl Disk {
                 }
             }
         }
-        let other = if msg.sender() == self.host {
-            msg.recipient()
-        } else {
-            msg.sender()
-        };
+        // Both directions share a limit for this pair of hosts.
         let waiting = self.mail.count(
-            "status IN ('pending', 'queued') AND ?1 IN (sender_host, recipient_host)",
-            &[other.into()],
+            "status IN ('pending', 'queued')
+             AND ((sender_host=?1 AND recipient_host=?2)
+               OR (sender_host=?2 AND recipient_host=?1))",
+            &[msg.sender().into(), msg.recipient().into()],
         )?;
         ensure!(waiting < MAX_PENDING, "peer queue full");
         // Keep the newest messages.

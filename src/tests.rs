@@ -892,6 +892,33 @@ async fn pinned_host_cannot_be_replaced_silently() {
 }
 
 #[tokio::test]
+async fn local_and_remote_queues_have_separate_limits() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            trust(&b, "a", invite(&a, "b").await).await;
+            let sender = live(&a, "sender", false);
+            live(&a, "local", false);
+            live(&b, "remote", false);
+            connect(&a, &b);
+            wait_for(|| a.borrow().resolve("remote@b").is_ok()).await;
+
+            // Don't yield to the link while filling both queues.
+            let mut c = a.borrow_mut();
+            for target in ["remote@b", "local@a"] {
+                let mut send = || c.send(&sender, target, "work".into(), false, None);
+                for _ in 0..64 {
+                    send().unwrap();
+                }
+                assert_eq!(send().unwrap_err().to_string(), "peer queue full");
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn queued_message_expires_and_unsent_outbox_recovers() {
     LocalSet::new()
         .run_until(async {
