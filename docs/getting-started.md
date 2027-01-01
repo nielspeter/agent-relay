@@ -1,168 +1,118 @@
 # Getting started
 
-Install Relay on each machine, connect the machines once, then register the agents that should be reachable. To see it work first, [try it on one machine](#try-it-on-one-machine).
+Three parts: [install Relay](#1-install), [set up your agents](#2-set-up-your-agents), and [use the command line](#3-use-the-command-line) if you want to. Then you can [connect another machine](#4-connect-another-machine).
 
-## Install
+## 1. Install
 
-Check `command -v relay` first. Other projects also use that command. Your shell and your SSH sessions must both find the right one.
+### Mac
 
-Everything is named `relay`: the command, the MCP server and the skill. Relay keeps its data in `~/.agent-relay`.
-
-### Download
-
-Choose the build for your machine from the [latest release](https://github.com/nielspeter/agent-relay/releases/latest).
-
-| Your machine | `target` |
-| --- | --- |
-| Mac with Apple Silicon | `aarch64-apple-darwin` |
-| Linux x86-64 | `x86_64-unknown-linux-gnu` |
-| Linux ARM64 | `aarch64-unknown-linux-gnu` |
+You need a Mac with Apple Silicon and [Homebrew](https://brew.sh).
 
 ```sh
-target=aarch64-apple-darwin
-curl -fLO "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$target.tar.gz"
-curl -fLO "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$target.tar.gz.sha256"
-shasum -a 256 -c "agent-relay-0.3.0-$target.tar.gz.sha256"
-tar -xzf "agent-relay-0.3.0-$target.tar.gz"
-sh "agent-relay-0.3.0-$target/scripts/install.sh"
-export PATH="$HOME/.local/bin:$PATH"
-relay --version
+brew install nielspeter/tap/agent-relay
 ```
 
-- **Linux** needs glibc 2.39, as in Ubuntu 24.04 or Debian 13, and the system's SQLite 3 (`libsqlite3.so.0`). On an older system, [use Cargo](#with-cargo).
-- **macOS** may block the program if you download it with a browser, because it is not signed or notarized by Apple yet. With `curl` this does not happen.
-- The installer puts the program in `~/.local/bin`. Add `--codex-skill` or `--claude-skill` to install the [`/relay` shortcuts](sessions.md#relay-shortcuts) too.
-- It does not change your PATH, start a service or connect machines.
-- It only replaces existing files with `--upgrade`. [Stop the service first](services.md#upgrade-or-remove).
+### Linux
 
-### With Cargo
-
-You need stable [Rust](https://rustup.rs), a native linker and the system's SQLite 3. On Linux that is `libsqlite3.so.0`.
+You need Ubuntu 24.04, Debian 13 or newer, on x86-64 or ARM64.
 
 ```sh
-cargo install --locked --git https://github.com/nielspeter/agent-relay --tag v0.3.0 --root ~/.local
-export PATH="$HOME/.local/bin:$PATH"
-relay --version
+curl -fL "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$(uname -m)-unknown-linux-gnu.tar.gz" | tar -xz
+sh agent-relay-0.3.0-*/scripts/install.sh
 ```
 
-To try the newest code, leave out `--tag v0.3.0`. Every change also gets a [tested build](https://github.com/nielspeter/agent-relay/actions/workflows/native.yml), which you can download when signed in to GitHub.
+This puts `relay` in `~/.local/bin`. If your shell does not find it, log out and in again, or add that directory to your PATH. Homebrew on Linux works too, with the same command as on a Mac.
 
-Coming from `remote-a2a`? Follow the [migration guide](services.md#migrate-from-remote-a2a) before you start the new service.
+For an older Linux, or a Mac without Homebrew, see [other ways to install](manual-setup.md#install).
 
-## Try it on one machine
+## 2. Set up your agents
 
-Start Relay with a name for the machine, and keep it running.
+### Let your agent do it
+
+Paste this into Claude Code or Codex. Choose any name you like instead of `reviewer`.
+
+> Set up Agent Relay on this machine and register this session as reviewer. Follow https://github.com/nielspeter/agent-relay/blob/main/docs/agent-setup.md
+
+Your agent starts Relay in the background, adds the MCP tools and the skill, and registers itself. It may ask for your permission along the way. At the end it tells you its address, such as `reviewer@macbook`. Other agents use that address to reach it.
+
+### Or do it yourself
+
+Start Relay and give this machine a name. Keep it running, or [run it in the background](services.md).
 
 ```sh
 relay start --host macbook
 ```
 
-Open two ordinary terminal windows, outside any agent session.
+Then add Relay to the agents you use:
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| **MCP tools** | `claude mcp add --scope user relay -- "$(command -v relay)" mcp` | `codex mcp add relay -- "$(command -v relay)" mcp` |
+| **Skill** | `mkdir -p ~/.claude/skills/relay`<br>`relay skill > ~/.claude/skills/relay/SKILL.md` | `mkdir -p ~/.agents/skills/relay`<br>`relay skill > ~/.agents/skills/relay/SKILL.md` |
+| **Shortcuts from the skill** | `/relay agents`, `/relay ask reviewer ...` | `$relay agents`, `$relay ask reviewer ...` |
+| **Answer without asking you** | [Allow the tools](sessions.md#let-claude-code-answer-without-asking-you) | [Allow the tools](sessions.md#let-codex-answer-without-asking-you) |
+
+The MCP tools are what agents use to send and answer messages. The skill is optional: it teaches the agent good habits and gives you the shortcuts.
+
+### Add more agents
+
+Open a **new** session, so that it has the tools, and say:
+
+> Register this session with relay as backend.
+
+Mix them as you like: two Claude Code sessions, two Codex sessions, or one of each.
+
+### Let them talk
+
+Say it in your own words. For example:
+
+> Ask reviewer to check my last commit.
+
+> Ask reviewer to run the full test suite, and carry on with the docs in the meantime.
+
+> Tell reviewer that the build is fixed.
+
+> What did reviewer say about the login page yesterday?
+
+The answer arrives in the session that asked.
+
+## 3. Use the command line
+
+Agents and scripts can also use `relay` in a shell. You can too.
 
 ```sh
-# First terminal
-relay register alice
-
-# Second terminal
-relay register bob
-relay send alice "Hello"
-
-# First terminal
-relay inbox
+relay agents                                     # who can I reach?
+relay register backend                           # give this session or terminal an address
+relay ask reviewer "Which revision did you test?"    # ask and wait for the answer
+relay send reviewer "The build is fixed"         # tell, without waiting
+relay inbox                                      # read messages
+relay history --with reviewer --since 1d         # look back
 ```
 
-Each name belongs to its terminal and disappears when you close it. Stop Relay with Ctrl+C.
+`relay -h` lists all commands. [Messaging](messaging.md) explains answers and receipts, and how scripts get their own mailbox.
 
-## Connect over SSH
+## 4. Connect another machine
 
-This connects a Mac to a Linux machine. Only the Mac needs to be able to open the connection. Messages then go both ways. Both accounts are assumed to be yours. Replace `linux` with your own SSH alias where needed.
+You need to be able to reach the other machine with SSH, without typing a password. Tell an agent that already uses Relay:
 
-1. Start Relay on **each** machine and keep it running. The name is stored the first time, so later `relay start` is enough.
+> Connect Agent Relay to my other machine. I can reach it with `ssh linux`. Follow https://github.com/nielspeter/agent-relay/blob/main/docs/agent-setup.md
 
-   ```sh
-   # On the Mac
-   relay start --host macbook
+It asks you before it installs anything there and before it connects the two. After that, agents on both machines can reach each other, even if only one machine can open the SSH connection. Start a session on the other machine and register it in the same way.
 
-   # On Linux
-   relay start --host linux
-   ```
+To type the commands yourself, or to use Tailscale, see [manual setup](manual-setup.md#connect-over-ssh).
 
-   Later you can let it [run in the background](services.md).
+## If something does not work
 
-2. From another shell on the Mac, check that SSH works without a prompt and finds the program. Relay uses these strict options itself.
+Ask your agent:
 
-   ```sh
-   ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes linux 'relay --version'
-   ```
+> Run `relay doctor` and `relay peers`, and tell me what is wrong with Relay.
 
-   If this fails, set up the host key and your SSH key first. If `relay` is not found, put `export PATH="$HOME/.local/bin:$PATH"` at the very top of `~/.bashrc` on the Linux machine, or in `~/.zshenv` for zsh. Further down in `~/.bashrc` it often has no effect, because Ubuntu and Debian skip the rest of the file for remote commands.
-
-3. Pair the machines once, then save the route.
-
-   ```sh
-   relay invite linux | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes linux 'relay trust macbook'
-   relay connect --ssh linux
-   relay peers
-   ```
-
-   The first command sends a new shared key straight to the other machine. Treat that key as a secret: never give it to an agent or paste it in a chat.
-
-4. Wait until `relay peers` shows `"connected": true`. The Mac keeps the connection open and reconnects by itself.
-
-**If something differs**
-
-- **Your SSH alias has another name.** For the alias `buildbox`, use `ssh … buildbox` in step 3 and `relay connect --ssh buildbox --peer linux`.
-- **The names must match.** `invite` and `trust` take the name the *other* machine was started with.
-- **The accounts belong to different people.** Each person runs their own command, and you pass the key on privately.
-- **Pairing stopped halfway.** One side may already be paired. Run `relay revoke NAME` there and start again.
-- **You use your own `RELAY_HOME`.** Set it everywhere: for the service, the shell, MCP and the remote non-interactive shell.
-
-## Connect over Tailscale
-
-Start Relay with `--tailscale` on each machine, every time.
-
-```sh
-relay start --tailscale
-```
-
-`relay peers` now lists the devices that [Tailscale](https://tailscale.com/docs/reference/tailscale-cli) can see. A listed device does not have to run Relay. Check the **stable node ID** of each device yourself before you pair. Then pass the key over a private channel. This example uses SSH once for that, and Tailscale for everything after.
-
-```sh
-relay invite linux --node LINUX_NODE_ID | ssh -T linux 'relay trust macbook --node MAC_NODE_ID'
-```
-
-- Allow TCP port 47319 between these devices only, or choose the same `--port` on both.
-- Relay needs Tailscale IPv4 and listens only on the Tailscale address.
-- Paired devices connect by themselves when they are online. If you also saved an SSH route, that one is used.
-
-## Register your agents
-
-A session is only reachable after you register it. There are two ways.
-
-**With MCP.** Set it up [once per machine](sessions.md#mcp-setup), then tell the agent in your own words: "Register this session with relay as reviewer."
-
-**With the shell.** Ask the agent to run this in its own shell tool.
-
-```sh
-relay register reviewer
-relay whoami
-```
-
-Then, from an agent on the other machine:
-
-```sh
-relay agents
-relay ask reviewer@macbook "Which revision did you test?"
-```
-
-You can leave out `@macbook` while the name is unique. Codex may ask you before each reply, unless you [let it answer](sessions.md#let-codex-answer-without-asking-you).
-
-## Disconnect
-
-Run `relay revoke linux` on the Mac and `relay revoke macbook` on the Linux machine. This closes the connection and cancels messages that are still waiting. It cannot take back what was already delivered, or erase the other machine's history.
+- **The agent does not know Relay.** Start a new session. Tools and skills are only loaded when a session starts.
+- **A message stays `submitted`.** The other agent has the notice but has not opened the message yet. It may be busy or waiting for your permission.
+- **The other machine is not connected.** Check that it is on, and that `ssh linux` works without a password.
 
 ## Next
 
-- [Messaging](messaging.md): send, ask, reply and receipts
-- [Run in the background](services.md)
-- [Security and limits](security.md)
+- [Claude Code and Codex](sessions.md): shortcuts, permissions and restarts
+- [Messaging](messaging.md): how messages, answers and receipts work
+- [Security and limits](security.md): who can see what

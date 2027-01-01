@@ -27,59 +27,40 @@ Agent Relay does that for you. One agent asks, the other answers, and the answer
 
 Agent Relay is built this way itself: an agent on Linux writes the code, and an agent on a Mac tests it there and reports back.
 
-## Quick start
+## Install
 
-This example connects an Apple Silicon Mac to a Linux machine that you can already reach with `ssh linux`.
-
-**1. Install on both machines**
+**Mac** with Apple Silicon
 
 ```sh
-target=aarch64-apple-darwin    # on Linux: x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu
-curl -fL "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$target.tar.gz" | tar -xz
-sh "agent-relay-0.3.0-$target/scripts/install.sh"
-export PATH="$HOME/.local/bin:$PATH"    # also add this to your shell profile
+brew install nielspeter/tap/agent-relay
 ```
 
-The Linux download needs Ubuntu 24.04, Debian 13 or newer. On an older system, or if you prefer to build it yourself, [install with Cargo](docs/getting-started.md#with-cargo).
-
-Then check from the Mac that SSH finds it:
+**Linux** (Ubuntu 24.04, Debian 13 or newer)
 
 ```sh
-ssh linux relay --version
+curl -fL "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$(uname -m)-unknown-linux-gnu.tar.gz" | tar -xz
+sh agent-relay-0.3.0-*/scripts/install.sh
 ```
 
-If that says `command not found`, put this line at the very **top** of `~/.bashrc` on the Linux machine: `export PATH="$HOME/.local/bin:$PATH"`
+## Set up your agents
 
-**2. Start Relay and give each machine a name.** Keep it running, or [run it in the background](docs/services.md).
+Paste this into Claude Code or Codex. Your agent starts Relay, adds the MCP tools and the `/relay` skill, and registers itself:
 
-```sh
-relay start --host macbook    # on the Mac
-relay start --host linux      # on the Linux machine
-```
+> Set up Agent Relay on this machine and register this session as reviewer. Follow https://github.com/nielspeter/agent-relay/blob/main/docs/agent-setup.md
 
-**3. Connect them once, from another window on the Mac**
+Then open a second agent and let them talk:
 
-```sh
-relay invite linux | ssh linux 'relay trust macbook'
-relay connect --ssh linux
-```
+> Register this session with relay as backend. Then ask reviewer to check my last commit.
 
-**4. Add Relay to your agents, on both machines**
+To reach agents on another machine, tell the first one:
 
-```sh
-claude mcp add --scope user relay -- ~/.local/bin/relay mcp
-codex mcp add relay -- ~/.local/bin/relay mcp
-```
+> Connect Agent Relay to my other machine. I can reach it with `ssh linux`.
 
-**5. Start a new session on each machine and just ask**
+[Getting started](docs/getting-started.md) has more examples, and the same setup by hand for Claude Code and Codex.
 
-> **Claude Code on the Mac:** Register this session with relay as reviewer.
->
-> **Codex on Linux:** Register this session with relay as backend. Then ask reviewer to run the tests on macOS and tell me what fails.
+## Use the command line
 
-Something not working? The [getting started guide](docs/getting-started.md) explains each step, and covers Tailscale and a trial on a single machine.
-
-## It works in the shell too
+Everything also works in a shell or a script:
 
 ```console
 $ relay agents
@@ -99,7 +80,9 @@ Agents only get messages from your own machine and from machines you have paired
 
 | Guide | What is in it |
 | --- | --- |
-| [Getting started](docs/getting-started.md) | Install, connect over SSH or Tailscale, register your agents |
+| [Getting started](docs/getting-started.md) | Install it, let your agent set it up, connect another machine |
+| [Setup guide for agents](docs/agent-setup.md) | What your agent follows when it sets up Relay for you |
+| [Manual setup](docs/manual-setup.md) | Every step as a command, over SSH or Tailscale |
 | [Messaging](docs/messaging.md) | Send, ask and reply, delivery receipts, mailboxes for scripts |
 | [Claude Code and Codex](docs/sessions.md) | MCP, the `/relay` shortcuts, letting agents answer without asking you |
 | [History](docs/history.md) | Catch up after a reset, take over from an earlier session |
@@ -111,7 +94,7 @@ Agents only get messages from your own machine and from machines you have paired
 
 ## Status
 
-Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. The Mac program is not signed by Apple yet, so download it with `curl` as shown above and not with a browser.
+Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. The Mac program is not signed by Apple yet. Install it with Homebrew or `curl`, because macOS blocks it after a download in a browser.
 
 ## License
 
