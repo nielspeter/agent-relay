@@ -8,36 +8,44 @@ Check `command -v relay` first. Other projects also use that command. Your shell
 
 Everything is named `relay`: the command, the MCP server and the skill. Relay keeps its data in `~/.agent-relay`.
 
-### With Cargo
+### Download
 
-You need stable Rust, a native linker and the system's SQLite 3. On Linux that is `libsqlite3.so.0`.
+Choose the build for your machine from the [latest release](https://github.com/nielspeter/agent-relay/releases/latest).
 
-```sh
-cargo install --locked --git https://github.com/nielspeter/agent-relay --root ~/.local
-export PATH="$HOME/.local/bin:$PATH"
-relay --version
-```
-
-### From a tested build
-
-Download the artifact for your machine from [GitHub Actions](https://github.com/nielspeter/agent-relay/actions/workflows/native.yml). You need to be signed in to GitHub. Unzip it, check the tarball against its SHA-256 file, extract it, and run this from the extracted directory.
-
-```sh
-sh scripts/install.sh
-export PATH="$HOME/.local/bin:$PATH"
-relay --version
-```
-
-| Platform | Build |
+| Your machine | `target` |
 | --- | --- |
-| macOS on Apple Silicon | `aarch64-apple-darwin` |
-| Linux ARM64 with glibc | `aarch64-unknown-linux-gnu` |
-| Linux x86-64 with glibc | `x86_64-unknown-linux-gnu` |
+| Mac with Apple Silicon | `aarch64-apple-darwin` |
+| Linux x86-64 | `x86_64-unknown-linux-gnu` |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` |
 
-- These builds are for testing. They are not signed or notarized by Apple.
+```sh
+target=aarch64-apple-darwin
+curl -fLO "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$target.tar.gz"
+curl -fLO "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$target.tar.gz.sha256"
+shasum -a 256 -c "agent-relay-0.3.0-$target.tar.gz.sha256"
+tar -xzf "agent-relay-0.3.0-$target.tar.gz"
+sh "agent-relay-0.3.0-$target/scripts/install.sh"
+export PATH="$HOME/.local/bin:$PATH"
+relay --version
+```
+
+- **Linux** needs glibc 2.39, as in Ubuntu 24.04 or Debian 13, and the system's SQLite 3 (`libsqlite3.so.0`). On an older system, [use Cargo](#with-cargo).
+- **macOS** may block the program if you download it with a browser, because it is not signed or notarized by Apple yet. With `curl` this does not happen.
 - The installer puts the program in `~/.local/bin`. Add `--codex-skill` or `--claude-skill` to install the [`/relay` shortcuts](sessions.md#relay-shortcuts) too.
 - It does not change your PATH, start a service or connect machines.
 - It only replaces existing files with `--upgrade`. [Stop the service first](services.md#upgrade-or-remove).
+
+### With Cargo
+
+You need stable [Rust](https://rustup.rs), a native linker and the system's SQLite 3. On Linux that is `libsqlite3.so.0`.
+
+```sh
+cargo install --locked --git https://github.com/nielspeter/agent-relay --tag v0.3.0 --root ~/.local
+export PATH="$HOME/.local/bin:$PATH"
+relay --version
+```
+
+To try the newest code, leave out `--tag v0.3.0`. Every change also gets a [tested build](https://github.com/nielspeter/agent-relay/actions/workflows/native.yml), which you can download when signed in to GitHub.
 
 Coming from `remote-a2a`? Follow the [migration guide](services.md#migrate-from-remote-a2a) before you start the new service.
 
