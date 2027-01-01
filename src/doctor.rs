@@ -1,9 +1,8 @@
 //! Read-only diagnostics. No messages, session bindings or private identifiers.
 use crate::{codex, core::*, network, session};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 
-fn diagnose(c: &Core, target: &str, loaded: Option<&BTreeSet<String>>) -> Value {
+fn diagnose(c: &Core, target: &str, states: Option<&codex::States>) -> Value {
     let address = match c.qualify(target) {
         Ok(address) => address,
         // A retired name must never hide an ambiguous live route.
@@ -50,10 +49,11 @@ fn diagnose(c: &Core, target: &str, loaded: Option<&BTreeSet<String>>) -> Value 
         && let Some(reg) = c.disk.regs.get(name)
         && let Ok(session::Session::Codex { thread }) = serde_json::from_str(&reg.binding)
     {
-        a.state = codex::state(loaded, &thread).into();
+        a.state = codex::state(states, &thread).into();
     }
     let hint = match (a.adapter.as_str(), a.state.as_str()) {
-        ("codex", "loaded") => {
+        (_, "blocked") => "Waiting for its user to answer an approval prompt or a question.",
+        ("codex", "loaded" | "idle" | "working") => {
             "The App Server has this thread in memory. An open terminal is not guaranteed."
         }
         ("codex", "unloaded") => {
@@ -89,7 +89,17 @@ pub async fn report(s: &Shared, address: Option<String>, tailscale: bool) -> Val
             }
         })
     };
-    let (loaded, cli, discovery) = tokio::join!(codex::loaded(), codex::check_cli(), probe);
+    let threads: Vec<_> = s
+        .borrow()
+        .disk
+        .regs
+        .values()
+        .filter_map(|r| match serde_json::from_str(&r.binding).ok()? {
+            session::Session::Codex { thread } => Some(thread),
+            _ => None,
+        })
+        .collect();
+    let (states, cli, discovery) = tokio::join!(codex::states(&threads), codex::check_cli(), probe);
     let c = s.borrow();
     let peers = c
         .disk
@@ -101,12 +111,12 @@ pub async fn report(s: &Shared, address: Option<String>, tailscale: bool) -> Val
         })
         .collect::<Vec<_>>();
     let mut report = json!({"host":c.disk.host, "daemon_version":env!("CARGO_PKG_VERSION"),"peers":peers,
-        "codex_queue_available":cli.is_ok(),"codex_app_server_available":loaded.is_some()});
+        "codex_queue_available":cli.is_ok(),"codex_app_server_available":states.is_some()});
     if let Some(results) = discovery {
         report["tailscale"] = results;
     }
     if let Some(address) = address {
-        report["target"] = diagnose(&c, &address, loaded.as_ref());
+        report["target"] = diagnose(&c, &address, states.as_ref());
     }
     report
 }

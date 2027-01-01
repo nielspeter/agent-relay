@@ -153,11 +153,12 @@ A prompt asks the agent to call a tool. Fetching the template does not register 
 
 The agent runs `relay register reviewer` from its shell tool. Relay detects `CODEX_THREAD_ID` even in a headless command without a controlling terminal. Keep the CLI and daemon on the same host and Codex home. The daemon needs [Codex on its PATH](services.md). If both standalone client markers are present, registration stops rather than guessing which client to target.
 
-`relay status reviewer` should show adapter `codex`. The daemon checks the local App Server's loaded thread list approximately every six seconds when there are Codex registrations.
+`relay status reviewer` should show adapter `codex`. The daemon checks the local App Server approximately every six seconds when there are Codex registrations.
 
 | State | Meaning |
 | --- | --- |
-| `loaded` | The local App Server holds the thread in memory. A closed terminal can leave a loaded thread behind. |
+| `idle`, `working`, `blocked` | The local App Server holds the thread in memory. See [agent states](#agent-states). A closed terminal can leave an idle thread behind. |
+| `loaded` | The App Server holds the thread but did not report its activity. |
 | `unloaded` | That server did not list the thread. An embedded client may still have it open. |
 | `registered` | The first check is pending or the App Server could not provide a complete list. |
 
@@ -168,6 +169,19 @@ Codex threads persist independently of terminal windows. A loaded idle thread ca
 If Codex reads messages but does not reply, check its window for a question. You can [let it answer without asking](#let-codex-answer-without-asking-you).
 
 If an existing manual mailbox owns the name, choose a fresh name for testing. A new registration cannot inherit the old mailbox's messages. A published name alone does not grant access to that mailbox.
+
+## Agent states
+
+`relay agents` shows what each agent is doing, so you can see who is free and who is waiting for you.
+
+| State | Meaning |
+| --- | --- |
+| `working` | The agent is in the middle of a turn. |
+| `blocked` | The agent waits for its user, for example at an approval prompt or a question. |
+| `idle` | The agent finished its turn. It may still wait for a background job. Herdr can show `done`. |
+| `available`, `loaded`, `registered` | The agent is reachable, but its activity is unknown. |
+
+Relay reads the state of Claude Code from its session files, of Codex from the local App Server and of panes from Herdr. It updates within a few seconds and never includes what the agent works on or waits for. Every paired host can see it. Asking a `blocked` agent returns a warning, and an `ask` that times out says what the recipient was doing.
 
 ## What a notice contains
 
@@ -263,7 +277,7 @@ Restarting with `--continue` or `--resume` keeps the conversation but creates a 
 - After `/clear` or an interactive `/resume`, the session keeps its name, and the name follows the new conversation unless that one belongs to another agent.
 - Messages that were still queued when the old session ended are rejected, and Relay [tells their senders](#when-a-message-is-not-delivered).
 
-Relay reads the conversation ID, the inbox path and nothing else from Claude Code's session files in `~/.claude/sessions`, or under `CLAUDE_CONFIG_DIR` if the daemon has it set. That format is undocumented. If it changes, Relay stops restoring names and you can [recover the identity yourself](history.md). Check `relay_whoami` or `relay --native whoami` when in doubt. See [Claude session continuity tests](testing.md#claude-session-continuity).
+Relay reads the conversation ID, the inbox path, the kind of session and its status from Claude Code's session files in `~/.claude/sessions`, or under `CLAUDE_CONFIG_DIR` if the daemon has it set. That format is undocumented. If it changes, Relay stops restoring names and showing activity, and you can [recover the identity yourself](history.md). Check `relay_whoami` or `relay --native whoami` when in doubt. See [Claude session continuity tests](testing.md#claude-session-continuity).
 
 **Upgrading from 0.1.4** — Replace and restart the receiving daemon. The earlier adapter wrote plain text that Claude Code could reject as invalid JSON. No new pairing is needed. Old submitted messages stay in `relay inbox` and are not replayed. For a delivery test, use a fresh message addressed to an authorized test session.
 

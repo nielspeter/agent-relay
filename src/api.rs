@@ -269,7 +269,7 @@ async fn dispatch(
     let host = s.borrow().disk.host.clone();
     // A restarted session may call before the daemon has noticed it.
     if let Some(Session::Claude { path, .. }) = &who.session
-        && let Err(e) = crate::session::restore(s, Some(path)).await
+        && let Err(e) = crate::session::restore(s, &crate::claude::running(), Some(path)).await
     {
         eprintln!("session restore: {e}");
     }
@@ -435,7 +435,7 @@ async fn dispatch(
             }
             s.borrow_mut().publish(&reg, resume, resume_id.as_deref())?;
             // Note the conversation now, in case the session ends right away.
-            if let Err(e) = crate::session::restore(s, None).await {
+            if let Err(e) = crate::session::restore(s, &crate::claude::running(), None).await {
                 eprintln!("session restore: {e}");
             }
             if recovering {
@@ -563,6 +563,9 @@ fn submit(
         result["warning"] = json!("Inbox only. This mailbox has no agent to wake.");
     } else if dest.adapter == "codex" && dest.state == "unloaded" {
         result["warning"] = json!("Codex thread unloaded. Notification may be delayed.");
+    } else if asked && dest.state == "blocked" {
+        result["warning"] =
+            json!("The recipient is waiting for its user and may not answer until then.");
     }
     Ok(result)
 }
@@ -615,9 +618,15 @@ impl WaitingAsk {
         })
         .await
         .with_context(|| {
+            let state = match s.borrow().resolve(&m.to) {
+                Ok(a) if a.state == "blocked" => " is blocked, waiting for its user.",
+                Ok(a) if a.state == "working" => " is still working.",
+                Ok(_) => " has not answered.",
+                Err(_) => " is offline or unpublished.",
+            };
             format!(
-                "{} timed out. Late replies still notify agents and appear in relay inbox.",
-                m.id
+                "{} timed out. {}{state} Late replies still notify agents and appear in relay inbox.",
+                m.id, m.to
             )
         })?
     }

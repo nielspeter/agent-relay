@@ -248,7 +248,11 @@ impl Session {
 
 // Restarting Claude Code gives the same conversation a new inbox. Give it its
 // name and history back. Only an exact, unambiguous match counts.
-pub(crate) async fn restore(s: &Shared, caller: Option<&Path>) -> Result<()> {
+pub(crate) async fn restore(
+    s: &Shared,
+    running: &[claude::Running],
+    caller: Option<&Path>,
+) -> Result<()> {
     let inboxes = || -> Vec<(Registration, PathBuf)> {
         let c = s.borrow();
         let regs = c.disk.regs.values();
@@ -269,7 +273,6 @@ pub(crate) async fn restore(s: &Shared, caller: Option<&Path>) -> Result<()> {
     }) {
         return Ok(());
     }
-    let running = claude::running();
     for (r, path) in inboxes() {
         if let Some(reason) = verified(&r)? {
             s.borrow_mut().unpublish(&r, reason)?;
@@ -296,7 +299,7 @@ pub(crate) async fn restore(s: &Shared, caller: Option<&Path>) -> Result<()> {
         }
     }
     let taken = inboxes();
-    for live in &running {
+    for live in running {
         let twins = running
             .iter()
             .filter(|x| x.conversation == live.conversation);
@@ -413,36 +416,63 @@ pub(crate) async fn refresh_codex(s: &Shared) -> Result<()> {
     if bindings.is_empty() {
         return Ok(());
     }
-    let loaded = codex::loaded().await;
+    let threads: Vec<_> = bindings.iter().map(|(_, _, t)| t.clone()).collect();
+    let states = codex::states(&threads).await;
+    let states = bindings
+        .into_iter()
+        .map(|(name, session, t)| (name, session, codex::state(states.as_ref(), &t)))
+        .collect();
+    set_states(s, states)
+}
+
+fn refresh_claude(s: &Shared, running: &[claude::Running]) -> Result<()> {
+    let states = s
+        .borrow()
+        .disk
+        .regs
+        .values()
+        // Still unverified after a daemon restart.
+        .filter(|r| r.agent.adapter == "claude" && r.agent.state != "unavailable")
+        .filter_map(|r| {
+            let Session::Claude { path, .. } = serde_json::from_str(&r.binding).ok()? else {
+                return None;
+            };
+            let live = running.iter().find(|x| x.socket == path);
+            let state = live.map_or("available", |x| x.state());
+            Some((r.agent.name.clone(), r.agent.session.clone(), state))
+        })
+        .collect();
+    set_states(s, states)
+}
+
+// Runs in the delivery loop, so a registration never changes during a delivery.
+fn set_states(s: &Shared, states: Vec<(String, String, &str)>) -> Result<()> {
     let mut c = s.borrow_mut();
-    let mut changes = vec![];
-    for (name, session, thread) in bindings {
-        let state = codex::state(loaded.as_ref(), &thread);
-        if c.disk
-            .regs
-            .get(&name)
-            .is_some_and(|r| r.agent.session == session && r.agent.state != state)
-        {
-            changes.push((name, state));
-        }
+    let changes: Vec<_> = states
+        .into_iter()
+        .filter(|(name, session, state)| {
+            let reg = c.disk.regs.get(name);
+            reg.is_some_and(|r| r.agent.session == *session && r.agent.state != *state)
+        })
+        .collect();
+    if changes.is_empty() {
+        return Ok(());
     }
-    if !changes.is_empty() {
-        c.edit(|d| {
-            for (name, state) in changes {
-                if let Some(reg) = d.regs.get_mut(&name) {
-                    reg.agent.state = state.into();
-                }
+    c.edit(|d| {
+        for (name, _, state) in changes {
+            if let Some(reg) = d.regs.get_mut(&name) {
+                reg.agent.state = state.into();
             }
-            Ok(())
-        })?;
-    }
-    Ok(())
+        }
+        Ok(())
+    })
 }
 
 pub async fn run(s: Shared) {
     let mut next_check = tokio::time::Instant::now();
     loop {
-        if let Err(e) = restore(&s, None).await {
+        let running = claude::running();
+        if let Err(e) = restore(&s, &running, None).await {
             eprintln!("session restore: {e}");
         }
         let regs = s
@@ -460,6 +490,9 @@ pub async fn run(s: Shared) {
             if let Err(e) = reconcile(&s, r).await {
                 eprintln!("standalone delivery: {e}")
             }
+        }
+        if let Err(e) = refresh_claude(&s, &running) {
+            eprintln!("Claude state: {e}");
         }
         if tokio::time::Instant::now() >= next_check {
             if let Err(e) = refresh_codex(&s).await {
