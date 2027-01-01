@@ -14,6 +14,8 @@ pub type Shared = Rc<RefCell<Core>>;
 pub type Directory = BTreeMap<String, Agent>;
 pub const TTL: u64 = 86400;
 pub const RETENTION: u64 = 7 * TTL;
+// Time for the recipient's host to report an expiry before we stop waiting.
+pub const RECEIPT_GRACE: u64 = 300;
 pub const CAP: usize = 1024;
 const MAX_PENDING: usize = 64;
 
@@ -156,6 +158,17 @@ impl Mail {
             }
     }
 
+    // The recipient's host decides the outcome, so its final receipt also
+    // replaces a local guess. Nothing undoes a submission.
+    pub fn corrected_by(&self, receipt: Status) -> bool {
+        self.status != receipt
+            && match self.status {
+                Status::Submitted => false,
+                Status::Pending => true,
+                _ => !receipt.waiting(),
+            }
+    }
+
     pub fn recoverable(&self) -> bool {
         self.message.reply_to.is_none()
             && self.status == Status::Submitted
@@ -189,6 +202,11 @@ impl Disk {
             .map(|r| &r.agent)
             .filter(|a| a.state != "unavailable")
     }
+    pub fn verifying(&self, session: &str) -> bool {
+        self.regs
+            .values()
+            .any(|r| r.agent.session == session && r.agent.state == "unavailable")
+    }
     pub fn directory(&self) -> Directory {
         self.regs
             .keys()
@@ -215,17 +233,26 @@ impl Disk {
         }
         self.identities.prune(&keep, t);
         for m in &mut self.mail {
-            if m.status.waiting() && t.saturating_sub(m.message.created) >= TTL {
+            let age = t.saturating_sub(m.message.created);
+            if !m.status.waiting() || age < TTL {
+                continue;
+            }
+            if m.message.recipient() == self.host {
                 m.status = Status::Expired
+            } else if age >= TTL + RECEIPT_GRACE {
+                m.status = Status::Uncertain
             }
         }
     }
     fn unpublish(&mut self, name: &str, reason: &str) {
         if let Some(r) = self.regs.remove(name) {
             self.identities.retire(&r.agent, reason);
+            // Another host may already hold what this agent sent there.
+            // Only its receipt can settle those messages.
             for m in &mut self.mail {
                 if m.status.waiting()
-                    && ((m.message.recipient() == self.host && m.message.dst == r.agent.session)
+                    && m.message.recipient() == self.host
+                    && (m.message.dst == r.agent.session
                         || (m.message.sender() == self.host && m.message.src == r.agent.session))
                 {
                     m.status = Status::Rejected;
@@ -280,12 +307,19 @@ impl Disk {
         Ok(())
     }
     // A reply that failed before anyone read it leaves the question open.
+    // So does one another host never confirmed. That host refuses a second
+    // answer if the first did arrive.
     pub fn answer(&self, question: &Message) -> Option<&Message> {
         self.mail
             .iter()
             .find(|m| {
                 m.answers(question)
-                    && (m.fetched || !matches!(m.status, Status::Rejected | Status::Expired))
+                    && (m.fetched
+                        || match m.status {
+                            Status::Rejected | Status::Expired => false,
+                            Status::Uncertain => m.message.recipient() == self.host,
+                            _ => true,
+                        })
             })
             .map(|m| &m.message)
     }

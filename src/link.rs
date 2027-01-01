@@ -5,7 +5,10 @@ use anyhow::{Context, Result, bail, ensure};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use tokio::{
     io::{
         AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
@@ -313,11 +316,11 @@ async fn receive<R: AsyncBufRead + Unpin>(
                     m.message.id == id
                         && m.message.recipient() == host
                         && m.message.sender() == c.disk.host
-                        && ((m.status.waiting() && m.status != status) || (fetched && !m.fetched))
+                        && (m.corrected_by(status) || (fetched && !m.fetched))
                 }) {
                     c.edit(|d| {
                         let row = &mut d.mail[i];
-                        if row.status.waiting() {
+                        if row.corrected_by(status) {
                             row.status = status;
                         }
                         // A replay or a peer without read receipts cannot undo a fetch.
@@ -341,7 +344,9 @@ async fn transmit<W: AsyncWrite + Unpin>(
     let mut rev = 0;
     let mut refresh = true;
     let mut receipts = BTreeMap::new();
-    let mut attempts = BTreeMap::new();
+    // Every message gets a receipt or the connection closes. Sending it again
+    // here could deliver one the peer has just refused.
+    let mut offered = BTreeSet::new();
     let mut tick = interval(Duration::from_millis(250));
     let mut last = tokio::time::Instant::now();
     loop {
@@ -355,7 +360,7 @@ async fn transmit<W: AsyncWrite + Unpin>(
         }
         let mut frames = vec![];
         {
-            let mut c = s.borrow_mut();
+            let c = s.borrow();
             let dir = c.disk.directory();
             let routes = c.disk.reply_routes(host);
             if refresh || dir != previous || routes != previous_routes {
@@ -389,30 +394,21 @@ async fn transmit<W: AsyncWrite + Unpin>(
                 previous_routes = routes;
             }
             let link = c.links.get(host).context("disconnected")?;
-            let mut rejected = Vec::new();
             if link.ready {
-                for (i, item) in c.disk.mail.iter().enumerate() {
+                for item in &c.disk.mail {
                     let m = &item.message;
                     if m.recipient() == host
                         && item.status == Status::Pending
                         && now().saturating_sub(m.created) < TTL
+                        && !offered.contains(&m.id)
+                        // After a restart either host may still be verifying its agents.
+                        && c.resolve(&m.to).is_ok()
+                        && !c.disk.verifying(&m.src)
                     {
-                        // A freshly restarted host may still be verifying its Herdr panes.
-                        let Ok(target) = c.resolve(&m.to) else {
-                            continue;
-                        };
-                        if target.session != m.dst {
-                            rejected.push(i);
-                            continue;
-                        }
-                        if c.resolve(&m.from).is_ok_and(|a| a.session == m.src)
-                            && attempts
-                                .get(&m.id)
-                                .is_none_or(|t| now().saturating_sub(*t) >= 5)
-                        {
-                            frames.push(Frame::Message { message: m.clone() });
-                            attempts.insert(m.id.clone(), now());
-                        }
+                        // Offer it even if an agent has since ended or been replaced.
+                        // The peer knows if it arrived earlier and refuses it otherwise.
+                        frames.push(Frame::Message { message: m.clone() });
+                        offered.insert(m.id.clone());
                     }
                     if m.sender() == host
                         && item.status != Status::Submitting
@@ -427,16 +423,8 @@ async fn transmit<W: AsyncWrite + Unpin>(
                     }
                 }
             }
-            if !rejected.is_empty() {
-                c.edit(|d| {
-                    for i in rejected {
-                        d.mail[i].status = Status::Rejected
-                    }
-                    Ok(())
-                })?;
-            }
-            if attempts.len() > 2048 {
-                attempts.clear()
+            if offered.len() > 2048 {
+                offered.retain(|id| c.disk.mail.iter().any(|m| &m.message.id == id))
             }
             if receipts.len() > 2048 {
                 receipts.clear()

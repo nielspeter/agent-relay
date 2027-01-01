@@ -337,11 +337,12 @@ async fn dispatch(
             let mut c = s.borrow_mut();
             c.edit(|d| {
                 d.trust.remove(&host).context("unknown host")?;
-                for m in &mut d.mail {
-                    if (m.message.sender() == host || m.message.recipient() == host)
-                        && m.status.waiting()
-                    {
+                for m in d.mail.iter_mut().filter(|m| m.status.waiting()) {
+                    if m.message.sender() == host {
                         m.status = crate::core::Status::Rejected
+                    } else if m.message.recipient() == host {
+                        // The peer may already have accepted it.
+                        m.status = crate::core::Status::Uncertain
                     }
                 }
                 Ok(())
