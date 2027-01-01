@@ -18,7 +18,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("relay_agents", "List published agents", &[]),
     (
         "relay_register",
-        "Only when the user asks, publish this Codex thread or Claude inbox to all paired hosts under the requested name. Always starts fresh. For recovery use the owner CLI",
+        "Give this session a name, so that other agents can message it. Agents on this computer and on connected machines see the name, the tool and whether it is busy. The conversation is not shared. Use it when the user asks. Always starts fresh. For recovery use the owner CLI",
         &["name"],
     ),
     ("relay_whoami", "Identify the calling session", &[]),

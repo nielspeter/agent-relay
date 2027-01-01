@@ -91,7 +91,7 @@ The details are in [protocol and delivery](docs/protocol.md).
 
 ## Is it safe?
 
-Agents only get messages from your own machine and from machines you have paired yourself. Relay marks every message as coming from another agent, so it never counts as your approval. An agent can still choose to act on what it reads, so only pair machines and people you trust. Read more about [security and limits](docs/security.md).
+Agents only get messages from your own machine and from machines you have paired yourself. Every message says which agent sent it. What an agent does with it depends on its own permissions and on the rules you give it, so only pair machines and people you trust. Read more about [security and limits](docs/security.md).
 
 ## Documentation
 

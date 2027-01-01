@@ -3,7 +3,7 @@
 ## Who can do what
 
 - **Pair only machines and people you trust.** Every paired machine sees every agent you have registered here, and can send messages to it.
-- **Messages are untrusted text.** An agent could still act on what it reads. Never use a message to approve something that needs your permission.
+- **A message is text from another agent.** Relay says who sent it, and a message gives the reader no new permissions. What the reader does with it depends on its own settings and on your rules. If your rules let a worker follow its lead, it does what the lead asks without asking you.
 - **Your user account is the boundary.** Any program running under your account can use Relay, including pairing and registering. Use separate accounts for people who do not trust each other. A Herdr pane ID selects a session and does **not** protect it.
 - **MCP gives agents less.** They can register their own session, list agents, send, ask, reply, and read their own inbox and history. They cannot pair machines, register or remove other sessions, run programs or type into terminals.
 
