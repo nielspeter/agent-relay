@@ -41,30 +41,59 @@ fn leader(sid: i32) -> Result<String> {
     Ok(format!("{}-{}-{}", boot.trim(), fields[19], fields[4]))
 }
 
+// The fields Relay needs from kinfo_proc in <sys/sysctl.h>. The libc crate
+// does not define it. Offsets are the same on Apple Silicon and Intel.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct KinfoProc {
+    start: libc::timeval,
+    _before_stat: [u8; 20],
+    stat: u8,
+    pid: libc::pid_t,
+    _before_tty: [u8; 528],
+    tty: libc::dev_t,
+    _rest: [u8; 72],
+}
+#[cfg(target_os = "macos")]
+const _: () = {
+    assert!(std::mem::size_of::<KinfoProc>() == 648);
+    assert!(std::mem::offset_of!(KinfoProc, stat) == 36);
+    assert!(std::mem::offset_of!(KinfoProc, pid) == 40);
+    assert!(std::mem::offset_of!(KinfoProc, tty) == 572);
+};
+
+// Terminal windows belong to a login process owned by root. proc_pidinfo
+// refuses to describe another user's process, but sysctl allows it.
 #[cfg(target_os = "macos")]
 fn leader(sid: i32) -> Result<String> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-    // SAFETY: proc_pidinfo is given exactly one writable proc_bsdinfo.
-    let bytes = unsafe {
-        libc::proc_pidinfo(
-            sid,
-            libc::PROC_PIDTBSDINFO,
-            0,
+    let mut info = std::mem::MaybeUninit::<KinfoProc>::uninit();
+    let expected = std::mem::size_of::<KinfoProc>();
+    let mut size = expected;
+    let mut query = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, sid];
+    // SAFETY: sysctl gets a valid query and one writable record of the given size.
+    let status = unsafe {
+        libc::sysctl(
+            query.as_mut_ptr(),
+            query.len() as u32,
             info.as_mut_ptr().cast(),
-            size,
+            &mut size,
+            std::ptr::null_mut(),
+            0,
         )
     };
-    ensure!(bytes == size, "terminal session ended");
-    // SAFETY: the OS returned the complete requested record.
+    // A missing process succeeds with no data.
+    ensure!(status == 0 && size == expected, "terminal session ended");
+    // SAFETY: the OS returned the complete record, and any bytes are valid here.
     let info = unsafe { info.assume_init() };
     ensure!(
-        info.pbi_pid == sid as u32 && info.e_tdev != u32::MAX,
-        "no controlling terminal"
+        info.pid == sid && u32::from(info.stat) != libc::SZOMB,
+        "terminal session ended"
     );
+    ensure!(info.tty != -1, "no controlling terminal");
+    // Keep the format that older versions saved with each registration.
     Ok(format!(
         "{}-{}-{}",
-        info.pbi_start_tvsec, info.pbi_start_tvusec, info.e_tdev
+        info.start.tv_sec, info.start.tv_usec, info.tty as u32
     ))
 }
 
@@ -360,6 +389,16 @@ pub async fn run(s: Shared) {
 mod tests {
     use super::*;
     use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+    // launchd belongs to root and has no terminal. An ordinary Terminal
+    // window is led by root's login process, so reading it must be allowed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_session_leader_owned_by_root_can_be_read() {
+        let error = leader(1).unwrap_err().to_string();
+        assert_eq!(error, "no controlling terminal");
+        assert!(leader(i32::MAX).is_err());
+    }
 
     #[test]
     fn upgrade_requires_the_complete_legacy_socket_stamp() {
