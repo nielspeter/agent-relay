@@ -26,7 +26,8 @@ impl Running {
     pub fn state(&self) -> &'static str {
         match self.status.as_str() {
             "busy" => "working",
-            "idle" => "idle",
+            // "shell": the turn is over, but a background command still runs.
+            "idle" | "shell" => "idle",
             // An approval, a question or another dialog is open.
             "waiting" => "blocked",
             _ => "available",
@@ -120,6 +121,7 @@ mod tests {
         for (status, state) in [
             ("busy", "working"),
             ("idle", "idle"),
+            ("shell", "idle"),
             ("waiting", "blocked"),
             ("new word", "available"),
         ] {
