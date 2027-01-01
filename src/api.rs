@@ -343,13 +343,16 @@ async fn dispatch(
             let mut c = s.borrow_mut();
             c.edit(|d| {
                 d.trust.remove(&host).context("unknown host")?;
-                for m in d.mail.iter_mut().filter(|m| m.status.waiting()) {
+                let waiting =
+                    "status IN ('pending', 'queued') AND ?1 IN (sender_host, recipient_host)";
+                for mut m in d.mail.select(waiting, &[(&host).into()])? {
                     if m.message.sender() == host {
                         m.settle(&d.host, crate::core::Status::Rejected)
-                    } else if m.message.recipient() == host {
+                    } else {
                         // The peer may already have accepted it.
                         m.settle(&d.host, crate::core::Status::Uncertain)
                     }
+                    d.mail.update(&m)?;
                 }
                 Ok(())
             })?;
@@ -369,10 +372,7 @@ async fn dispatch(
                 "route saved; check relay peers for connection status"
             ))
         }
-        Identities => {
-            let c = s.borrow();
-            Ok(c.disk.identities.list(&c.disk.host, &c.disk.mail))
-        }
+        Identities => s.borrow().disk.list_identities(),
         History { filters, grep } => {
             let a = caller(s, &who).await?;
             s.borrow().disk.history(&a, filters, grep)
@@ -466,41 +466,39 @@ async fn dispatch(
             ensure!(id.as_deref().is_none_or(uid), "expected a relay message ID");
             let a = caller(s, &who).await?;
             let mut c = s.borrow_mut();
-            let rows: Vec<_> = c
-                .disk
-                .mail
-                .iter()
-                .enumerate()
-                .filter_map(|(i, r)| {
-                    let m = &r.message;
-                    let owned = c.disk.owns_endpoint(&a, r, sent)
-                        && (sent || m.dst == a.session || c.disk.answer(m).is_none());
-                    (owned && id.as_ref().is_none_or(|id| id == &m.id)).then_some(i)
-                })
-                .collect();
+            let address = format!("{}@{host}", a.name);
+            let found = c.disk.mail.select(
+                "CASE WHEN ?1 THEN sender ELSE recipient END=?2 AND (?3 IS NULL OR id=?3)",
+                &[i64::from(sent).into(), (&address).into(), (&id).into()],
+            )?;
+            let mut rows = Vec::new();
+            for r in found {
+                if c.disk.owns_endpoint(&a, &r, sent)
+                    && (sent || r.message.dst == a.session || c.disk.answer(&r.message)?.is_none())
+                {
+                    rows.push(r);
+                }
+            }
             // Only a targeted, unambiguous fetch is evidence of inbox access.
             // Keep the transport result separate so uncertain submissions stay visible.
             if !sent
                 && id.is_some()
-                && let [i] = rows.as_slice()
-                && !c.disk.mail[*i].fetched
+                && let [row] = rows.as_mut_slice()
+                && !row.fetched
             {
-                c.edit(|d| {
-                    d.mail[*i].fetched = true;
-                    Ok(())
-                })?;
+                row.fetched = true;
+                c.edit(|d| d.mail.update(row))?;
             }
-            let msgs = rows
-                .into_iter()
-                .map(|i| {
-                    let r = &c.disk.mail[i];
-                    let m = &r.message;
-                    let receipt = c.disk.receipt(r);
+            let mut msgs = Vec::new();
+            for r in &rows {
+                let m = &r.message;
+                let receipt = c.disk.receipt(r)?;
+                msgs.push(
                     json!({"id":m.id,"from":m.from,"to":m.to,"body":m.body,"reply_to":m.reply_to,
                        "asked":m.asked,"created":m.created,"status":r.status,"receipt":receipt,
-                       "recovered":m.endpoint(sent).1 != a.session})
-                })
-                .collect::<Vec<_>>();
+                       "recovered":m.endpoint(sent).1 != a.session}),
+                );
+            }
             Ok(json!(msgs))
         }
         Send { address, body } => submit(s, &caller(s, &who).await?, &address, body, false, None),
@@ -531,14 +529,17 @@ async fn dispatch(
             let agent = caller(s, &who).await?;
             let old = {
                 let c = s.borrow();
-                let mut matches = c
+                let address = format!("{}@{host}", agent.name);
+                let rows = c
                     .disk
                     .mail
-                    .iter()
-                    .filter(|m| m.message.id == id && c.disk.owns_endpoint(&agent, m, false));
+                    .select("id=?1 AND recipient=?2", &[(&id).into(), (&address).into()])?;
+                let mut matches = rows
+                    .into_iter()
+                    .filter(|m| c.disk.owns_endpoint(&agent, m, false));
                 let old = matches.next().context("no such received message")?;
                 ensure!(matches.next().is_none(), "ambiguous message ID");
-                old.clone()
+                old
             };
             submit(s, &agent, &old.message.from, body, false, Some(&old))
         }
@@ -551,13 +552,13 @@ fn submit(
     address: &str,
     body: String,
     asked: bool,
-    reply: Option<&Mail>,
+    reply: Option<&crate::mail::Mail>,
 ) -> Result<Value> {
     let mut c = s.borrow_mut();
     let full = c.qualify(address)?;
     let dest = c.resolve(&full)?;
     let m = c.send(a, &full, body, asked, reply)?;
-    let status = c.disk.mail.last().unwrap().status;
+    let status = c.disk.mail.find(&m)?.context("message missing")?.status;
     let mut result = json!({"id":m.id,"status":status});
     if dest.inbox_only() {
         result["warning"] = json!("Inbox only. This mailbox has no agent to wake.");
@@ -596,15 +597,10 @@ impl WaitingAsk {
                         c.resolve(&m.from).is_ok_and(|a| a.session == m.src),
                         "ask registration changed"
                     );
-                    if let Some(answer) = c.disk.answer(m) {
+                    if let Some(answer) = c.disk.answer(m)? {
                         return Ok(json!(answer.body));
                     }
-                    let entry = c
-                        .disk
-                        .mail
-                        .iter()
-                        .find(|r| &r.message == m)
-                        .context("message expired")?;
+                    let entry = c.disk.mail.find(m)?.context("message expired")?;
                     if matches!(
                         entry.status,
                         Status::Rejected | Status::Uncertain | Status::Expired
@@ -635,18 +631,18 @@ impl WaitingAsk {
     fn delivered(&self) -> Result<()> {
         self.s.borrow_mut().edit(|d| {
             if self.failed.get() {
-                if let Some(row) = d.mail.iter_mut().find(|r| r.message == self.question) {
+                if let Some(mut row) = d.mail.find(&self.question)? {
                     row.alert = None;
+                    d.mail.update(&row)?;
                 }
                 return Ok(());
             }
             // An earlier failed reply can precede the one just returned.
-            if let Some(row) = d
-                .mail
-                .iter_mut()
-                .find(|r| r.answers(&self.question) && r.status == Status::Queued)
-            {
+            let queued = "reply_to=?1 AND status='queued'";
+            let replies = d.mail.select(queued, &[(&self.question.id).into()])?;
+            if let Some(mut row) = replies.into_iter().find(|r| r.answers(&self.question)) {
                 row.status = Status::Submitted;
+                d.mail.update(&row)?;
             }
             Ok(())
         })

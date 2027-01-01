@@ -1,4 +1,4 @@
-"""Install only into a disposable HOME. An optional second argument is an older relay."""
+"""Install only into a disposable HOME."""
 from contextlib import contextmanager
 import json
 import plistlib
@@ -68,16 +68,12 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
     legacy.chmod(0o755)
     rejected(b"private directory")
     legacy.chmod(0o700)
-    if len(sys.argv) > 2:
-        shutil.copyfile(sys.argv[2], dest)
-    else:
-        with dest.open("ab") as f:
-            f.write(b"old")
+    with dest.open("ab") as f:
+        f.write(b"old")
     old = dest.read_bytes()
     install(fail=True)
-    # Use the packaged executable if the simulated old file lacks a valid signature.
-    exe = dest if len(sys.argv) > 2 else binary
-    with server(exe, legacy, dict(env, RELAY_HOME=str(legacy)), "--host", "fixture") as run:
+    # The simulated old file lacks a valid signature on macOS.
+    with server(binary, legacy, dict(env, RELAY_HOME=str(legacy)), "--host", "fixture") as run:
         run("invite", "peer")
         peers = run("peers")
         alice = run("register", "alice", "--manual")

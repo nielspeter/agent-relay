@@ -1,11 +1,7 @@
-"""Portable owner recovery, upgrade, filtering and read-only receipt checks.
-
-Optionally pass a 0.1.x relay as a second binary for a live migration fixture.
-"""
+"""Portable owner recovery, filtering and read-only receipt checks."""
 from contextlib import contextmanager
 import json
 from pathlib import Path
-import sqlite3
 import subprocess as sp
 import sys
 import tempfile
@@ -13,11 +9,10 @@ import time
 from uuid import UUID
 
 binary = str(Path(sys.argv[1]).resolve())
-old = str(Path(sys.argv[2]).resolve()) if len(sys.argv) > 2 else binary
 
 
-def run(*args, token="", exe=binary, error=None):
-    cmd = sp.run([exe, "--json", *args], env=dict(env, RELAY_SESSION=token), text=True,
+def run(*args, token="", error=None):
+    cmd = sp.run([binary, "--json", *args], env=dict(env, RELAY_SESSION=token), text=True,
                  capture_output=True, timeout=10)
     if error is not None:
         assert cmd.returncode and error in cmd.stderr, (args, cmd.stderr)
@@ -27,8 +22,8 @@ def run(*args, token="", exe=binary, error=None):
 
 
 @contextmanager
-def daemon(exe=binary):
-    proc = sp.Popen([exe, "start", "--host", "fixture"], env=env)
+def daemon():
+    proc = sp.Popen([binary, "start", "--host", "fixture"], env=env)
     try:
         for _ in range(150):
             if (state / "api.sock").is_socket():
@@ -47,23 +42,14 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
     state = Path(work) / "state"
     env = dict(HOME=work, RELAY_HOME=str(state), PATH="/usr/bin:/bin", USER="fixture")
     text = "ø" * 122 + "\nSensitive second line: SiGning"
-    with daemon(old):
-        def legacy(*args, **kwargs):
-            return run(*args, exe=old, **kwargs)
-
-        obsolete = legacy("register", "worker", "--manual")
-        sender = legacy("register", "sender", "--manual")
-        foreign = legacy("send", "worker", "unrelated identity", token=sender)["id"]
-        legacy("unregister", "worker")
-        user = legacy("register", "worker", "--manual")
-        mid = legacy("send", "worker", text, token=sender)["id"]
-        outgoing = legacy("send", "sender", "back", token=user)["id"]
-    if old == binary:
-        # Simulate the legacy state shape even without a previous release.
-        with sqlite3.connect(state / "relay.sqlite") as db:
-            doc = json.loads(db.execute("SELECT doc FROM state_v1").fetchone()[0])
-            del doc["identities"]
-            db.execute("UPDATE state_v1 SET doc=?", (json.dumps(doc),))
+    with daemon():
+        obsolete = run("register", "worker", "--manual")
+        sender = run("register", "sender", "--manual")
+        foreign = run("send", "worker", "unrelated identity", token=sender)["id"]
+        run("unregister", "worker")
+        user = run("register", "worker", "--manual")
+        mid = run("send", "worker", text, token=sender)["id"]
+        outgoing = run("send", "sender", "back", token=user)["id"]
 
     with daemon():
         def profile(name):
@@ -94,7 +80,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         run("unregister", "worker")
         run("history", token=user, error="unregistered")
     with daemon():
-        resumed = run("register", "worker", "--manual", "--resume")
+        resumed = run("register", "worker", "--manual", "--resume-id", worker_id)
         assert resumed != user and profile("worker") == worker_id
         assert run("history", token=resumed) == rows
         incoming, = run("inbox", token=resumed)
@@ -124,7 +110,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         saved = profiles[worker_id]
         assert saved["adapter"] == "manual" and saved["message_count"] == 5
         assert saved["last_message_id"] == unanswered and saved["last_activity"] == rows[0]["created"]
-        assert sorted(p["message_count"] for p in profiles.values()) == [1, 5]
+        assert sorted(p["message_count"] for p in profiles.values()) == [1, 1, 5]
         listing = sp.check_output([binary, "identities"], text=True, env=env)
         assert worker_id in listing and unanswered[:8] in listing and "manual" in listing
         assert "Sensitive" not in listing and "Sensitive" not in str(profiles)
@@ -140,4 +126,4 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         rows = run("history", token=renamed)
         assert len(rows) == 6 and rows[0]["from"] == "review@fixture"
         assert run("history", "--with", "missing", token=renamed) == []
-    print("Legacy upgrade, identity isolation, receipts, search, resume and rename passed")
+    print("Restarts, identity isolation, receipts, search, resume and rename passed")

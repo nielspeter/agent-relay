@@ -117,21 +117,22 @@ fn failures(rows: &[(Message, Status)], native: bool) -> String {
 }
 
 // Messages go first. Failures that are due share one notice.
-pub fn due(s: &Shared, r: &Registration) -> Option<Notice> {
-    if let Some(m) = next(s, r) {
-        return Some(Notice::Message(m));
+pub fn due(s: &Shared, r: &Registration) -> Result<Option<Notice>> {
+    if let Some(m) = next(s, r)? {
+        return Ok(Some(Notice::Message(m)));
     }
     let c = s.borrow();
     let rows: Vec<_> = c
         .disk
-        .failures(&r.agent)
+        .failures(&r.agent)?
+        .into_iter()
         .filter(|row| !c.waiting_asks.contains_key(&row.message.id))
-        .map(|row| (row.message.clone(), row.status))
+        .map(|row| (row.message, row.status))
         .collect();
-    (!rows.is_empty()).then(|| Notice::Failures {
+    Ok((!rows.is_empty()).then(|| Notice::Failures {
         to: format!("{}@{}", r.agent.name, c.disk.host),
         rows,
-    })
+    }))
 }
 
 pub async fn deliver(
@@ -148,34 +149,34 @@ pub async fn deliver(
     s.borrow_mut().edit(|d| {
         ensure!(d.regs.get(&r.agent.name) == Some(r), "session changed");
         for (m, status) in &rows {
-            let row = d
+            let mut row = d
                 .mail
-                .iter_mut()
-                .find(|row| row.message == *m && row.status == *status && row.alert.is_some())
+                .find(m)?
+                .filter(|row| row.status == *status && row.alert.is_some())
                 .context("delivery status changed")?;
             row.alert = None;
+            d.mail.update(&row)?;
         }
         Ok(())
     })?;
     send.await.context("failure notice unconfirmed")
 }
 
-pub fn next(s: &Shared, r: &Registration) -> Option<Message> {
+pub fn next(s: &Shared, r: &Registration) -> Result<Option<Message>> {
     let c = s.borrow();
-    c.disk
-        .mail
-        .iter()
-        .find(|m| {
-            m.status == Status::Queued
-                && m.message.recipient() == c.disk.host
-                && m.message.dst == r.agent.session
-                && m.message
-                    .reply_to
-                    .as_ref()
-                    .and_then(|id| c.waiting_asks.get(id))
-                    != Some(&r.agent.session)
-        })
-        .map(|m| m.message.clone())
+    let queued = c.disk.mail.select(
+        "status='queued' AND recipient_host=?1 AND recipient_session=?2",
+        &[(&c.disk.host).into(), (&r.agent.session).into()],
+    )?;
+    // A waiting ask takes its answer directly.
+    let waiting = |m: &Message| {
+        let ask = m.reply_to.as_ref().and_then(|id| c.waiting_asks.get(id));
+        ask == Some(&r.agent.session)
+    };
+    Ok(queued
+        .into_iter()
+        .map(|row| row.message)
+        .find(|m| !waiting(m)))
 }
 
 pub async fn submit<T>(
@@ -191,32 +192,24 @@ pub async fn submit<T>(
             m.sender() == d.host || d.trust.contains_key(m.sender()),
             "revoked"
         );
-        let row = d
-            .mail
-            .iter_mut()
-            .find(|row| row.message == m)
-            .context("message expired")?;
+        let mut row = d.mail.find(&m)?.context("message expired")?;
         ensure!(
             row.status == Status::Queued && now().saturating_sub(m.created) < TTL,
             "message no longer queued"
         );
         row.status = Status::Submitting;
-        Ok(())
+        d.mail.update(&row)
     })?;
     let result = send.await;
     s.borrow_mut().edit(|d| {
-        let row = d
-            .mail
-            .iter_mut()
-            .find(|row| row.message == m)
-            .context("message missing")?;
+        let mut row = d.mail.find(&m)?.context("message missing")?;
         let status = if result.is_ok() {
             Status::Submitted
         } else {
             Status::Uncertain
         };
         row.settle(&d.host, status);
-        Ok(())
+        d.mail.update(&row)
     })?;
     if result.is_err() {
         bail!("prompt delivery uncertain for {}", m.id)

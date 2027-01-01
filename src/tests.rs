@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     api::Caller,
     core::{Agent, Core, Registration, Shared, Status},
+    mail::Mail,
 };
 use serde_json::json;
 use std::process::Stdio;
@@ -127,22 +128,39 @@ async fn end(s: &Shared, name: &str) {
         .await
         .unwrap();
 }
+fn mail(s: &Shared) -> Vec<Mail> {
+    s.borrow().disk.mail.select("true", &[]).unwrap()
+}
 fn statuses(s: &Shared) -> Vec<Status> {
-    s.borrow().disk.mail.iter().map(|m| m.status).collect()
+    mail(s).iter().map(|m| m.status).collect()
+}
+fn alerts(s: &Shared) -> Vec<bool> {
+    mail(s).iter().map(|m| m.alert.is_some()).collect()
+}
+// Simulate another host, another time or an adapter.
+fn change(s: &Shared, i: usize, f: impl FnOnce(&mut Mail)) {
+    let mut row = mail(s).remove(i);
+    f(&mut row);
+    s.borrow_mut().edit(|d| d.mail.replace(&row)).unwrap()
+}
+fn change_all(s: &Shared, f: impl Fn(&mut Mail)) {
+    (0..mail(s).len()).for_each(|i| change(s, i, &f))
 }
 fn set(s: &Shared, i: usize, status: Status) {
-    s.borrow_mut()
-        .edit(|d| {
-            d.mail[i].status = status;
-            Ok(())
-        })
-        .unwrap()
+    change(s, i, |m| m.status = status)
+}
+fn answered(s: &Shared, question: &core::Message) -> bool {
+    s.borrow().disk.answer(question).unwrap().is_some()
+}
+fn receipt(s: &Shared, i: usize) -> Value {
+    s.borrow().disk.receipt(&mail(s)[i]).unwrap()
+}
+fn next(s: &Shared, r: &Registration) -> Option<core::Message> {
+    delivery::next(s, r).unwrap()
 }
 async fn answer(s: &Shared, token: &str, body: &str) {
     wait_for(|| {
-        s.borrow()
-            .disk
-            .mail
+        mail(s)
             .iter()
             .any(|m| m.message.asked && m.message.recipient() == s.borrow().disk.host)
     })
@@ -218,11 +236,9 @@ async fn child_relay() {
             );
             answer(&s, &token, "answer from Linux").await;
             wait_for(|| {
-                s.borrow()
-                    .disk
-                    .mail
+                statuses(&s)
                     .iter()
-                    .all(|m| m.status == Status::Submitted)
+                    .all(|status| *status == Status::Submitted)
             })
             .await;
             task.abort();
@@ -302,7 +318,7 @@ async fn directory_reconnect_revocation_and_late_reply() {
             connect(&a, &b);
             wait_for(|| b.borrow().resolve("alice@a").is_ok()).await;
             answer(&b, &other, "late").await;
-            wait_for(|| a.borrow().disk.mail.len() == 2).await;
+            wait_for(|| mail(&a).len() == 2).await;
             assert_eq!(
                 call(
                     &a,
@@ -381,12 +397,7 @@ async fn sqlite_recovery_and_identity_checks() {
     )
     .await
     .unwrap();
-    s.borrow_mut()
-        .edit(|d| {
-            d.mail[0].status = Status::Submitting;
-            Ok(())
-        })
-        .unwrap();
+    set(&s, 0, Status::Submitting);
     drop(s);
     let s = node(tmp.path(), "a");
     let rows = call(
@@ -466,7 +477,7 @@ async fn adapter_holds_replaced_target() {
     assert_eq!(r["status"], "queued");
     let reg = s.borrow().disk.regs["receiver"].clone();
     s.borrow_mut().unpublish(&reg, "pane missing").unwrap();
-    assert_eq!(s.borrow().disk.mail[0].status, Status::Rejected);
+    assert_eq!(mail(&s)[0].status, Status::Rejected);
 }
 
 #[tokio::test]
@@ -542,23 +553,23 @@ async fn simulated_herdr_readiness_failure_and_replacement() {
         herdr::reconcile(&s).await.unwrap()
     }
     let prompts = || fs::read_to_string(dir.join("prompts")).unwrap();
-    let id = s.borrow().disk.mail[0].message.id.clone();
+    let id = mail(&s)[0].message.id.clone();
     assert!(prompts().starts_with("[RELAY_AGENT_MESSAGE]\nFrom: sender@mac\nTo: writer@mac\n"));
     assert_eq!(
         prompts().matches(&format!("relay inbox --id {id}")).count(),
         1
     );
     assert!(!prompts().contains("One 'argument'"));
-    assert_eq!(s.borrow().disk.mail[0].status, Status::Submitted);
+    assert_eq!(mail(&s)[0].status, Status::Submitted);
     set("fail", "");
     call(&s, &sender, message()).await.unwrap();
     assert!(herdr::reconcile(&s).await.is_err());
     herdr::reconcile(&s).await.unwrap();
-    assert_eq!(s.borrow().disk.mail[1].status, Status::Uncertain);
+    assert_eq!(mail(&s)[1].status, Status::Uncertain);
     call(&s, &sender, message()).await.unwrap();
     set("pid", "999");
     herdr::reconcile(&s).await.unwrap();
-    assert_eq!(s.borrow().disk.mail[2].status, Status::Rejected);
+    assert_eq!(mail(&s)[2].status, Status::Rejected);
     assert_eq!(prompts().matches("[RELAY_AGENT_MESSAGE]").count(), 2);
 }
 
@@ -643,28 +654,17 @@ async fn an_undelivered_reply_does_not_use_up_the_question() {
     };
     call(&s, &bob, reply("lost")).await.unwrap();
     end(&s, "alice").await;
-    assert_eq!(s.borrow().disk.mail[1].status, Status::Rejected);
+    assert_eq!(mail(&s)[1].status, Status::Rejected);
     live(&s, "alice", true);
-    let receipt = || {
-        let c = s.borrow();
-        c.disk.receipt(&c.disk.mail[0])
-    };
-    let fetched = |value| {
-        s.borrow_mut()
-            .edit(|d| {
-                d.mail[1].fetched = value;
-                Ok(())
-            })
-            .unwrap()
-    };
+    let fetched = |value| change(&s, 1, |m| m.fetched = value);
     // The sender read this reply before its session ended, so it counts.
     fetched(true);
-    assert_eq!(receipt(), "answered");
+    assert_eq!(receipt(&s, 0), "answered");
     assert!(call(&s, &bob, reply("extra")).await.is_err());
     fetched(false);
-    assert_eq!(receipt(), "submitted");
+    assert_eq!(receipt(&s, 0), "submitted");
     call(&s, &bob, reply("again")).await.unwrap();
-    assert_eq!(receipt(), "answered");
+    assert_eq!(receipt(&s, 0), "answered");
     let err = call(&s, &bob, reply("third")).await.unwrap_err();
     assert!(err.to_string().contains("already answered"));
 }
@@ -692,7 +692,7 @@ async fn recovered_replies_require_both_hosts_and_the_original_peer() {
             .await
             .unwrap();
             let id = sent["id"].as_str().unwrap();
-            wait_for(|| a.borrow().disk.mail[0].status == Status::Submitted).await;
+            wait_for(|| mail(&a)[0].status == Status::Submitted).await;
             call(&b, "", Action::Unregister { name: "bob".into() })
                 .await
                 .unwrap();
@@ -711,25 +711,23 @@ async fn recovered_replies_require_both_hosts_and_the_original_peer() {
             .unwrap();
             let session = b.borrow().disk.regs["bob"].agent.session.clone();
             {
-                let mut c = b.borrow_mut();
-                assert_eq!(c.disk.reply_routes("a").received[id], session);
-                assert_eq!(c.disk.reply_routes("other"), core::ReplyRoutes::default());
+                let routes = |peer| b.borrow().disk.reply_routes(peer).unwrap();
+                assert_eq!(routes("a").received[id], session);
+                assert_eq!(routes("other"), core::ReplyRoutes::default());
                 for status in [
                     Status::Rejected,
                     Status::Expired,
                     Status::Uncertain,
                     Status::Queued,
                 ] {
-                    c.disk.mail[0].status = status;
-                    assert!(c.disk.reply_routes("a").received.is_empty());
-                    assert!(!c.disk.owns_endpoint(
-                        &c.disk.regs["bob"].agent,
-                        &c.disk.mail[0],
-                        false
-                    ));
+                    set(&b, 0, status);
+                    assert!(routes("a").received.is_empty());
+                    let c = b.borrow();
+                    let bob = &c.disk.regs["bob"].agent;
+                    assert!(!c.disk.owns_endpoint(bob, &mail(&b)[0], false));
                 }
-                c.disk.mail[0].status = Status::Submitted;
-                c.links.get_mut("a").unwrap().routes = None;
+                set(&b, 0, Status::Submitted);
+                b.borrow_mut().links.get_mut("a").unwrap().routes = None;
             }
             let reply = Action::Reply {
                 id: id.into(),
@@ -740,15 +738,15 @@ async fn recovered_replies_require_both_hosts_and_the_original_peer() {
                 err.to_string()
                     .contains("does not support recovered replies")
             );
-            assert_eq!(b.borrow().disk.mail.len(), 1);
+            assert_eq!(mail(&b).len(), 1);
             wait_for(|| {
                 a.borrow()
                     .resolve("bob@b")
                     .is_ok_and(|agent| agent.session == session)
             })
             .await;
+            let mut answer = mail(&a)[0].message.clone();
             let mut c = a.borrow_mut();
-            let mut answer = c.disk.mail[0].message.clone();
             answer.reply_to = Some(answer.id.clone());
             answer.id = core::id();
             std::mem::swap(&mut answer.from, &mut answer.to);
@@ -761,7 +759,8 @@ async fn recovered_replies_require_both_hosts_and_the_original_peer() {
             assert!(c.receive("b", answer.clone()).is_err());
             c.links.get_mut("b").unwrap().routes = Some(routes);
             assert_eq!(c.receive("b", answer).unwrap(), Status::Submitted);
-            assert_eq!(c.disk.receipt(&c.disk.mail[0]), "answered");
+            drop(c);
+            assert_eq!(receipt(&a, 0), "answered");
         })
         .await;
 }
@@ -791,8 +790,8 @@ async fn duplicate_and_forged_messages() {
             )
             .await
             .unwrap();
-            wait_for(|| b.borrow().disk.mail.len() == 1).await;
-            let mut copy = a.borrow().disk.mail[0].message.clone();
+            wait_for(|| mail(&b).len() == 1).await;
+            let mut copy = mail(&a)[0].message.clone();
             let mut c = b.borrow_mut();
             assert_eq!(c.receive("a", copy.clone()).unwrap(), Status::Submitted);
             copy.body = "different".into();
@@ -803,7 +802,8 @@ async fn duplicate_and_forged_messages() {
             copy.reply_to = None;
             copy.src = core::id();
             assert!(c.receive("a", copy).is_err());
-            assert_eq!(c.disk.mail.len(), 1);
+            drop(c);
+            assert_eq!(mail(&b).len(), 1);
         })
         .await;
 }
@@ -910,30 +910,21 @@ async fn queued_message_expires_and_unsent_outbox_recovers() {
                     .unwrap();
                 c.send(&sender, "target@b", "recover".into(), false, None)
                     .unwrap();
-                c.edit(|d| {
-                    d.mail[0].message.created = core::now() - core::TTL - 1;
-                    Ok(())
-                })
-                .unwrap();
-                c.links.clear();
             }
+            change(&a, 0, |m| m.message.created = core::now() - core::TTL - 1);
+            a.borrow_mut().links.clear();
             wait_for(|| b.borrow().links.is_empty()).await;
             drop(a);
             let a = node(tmp.path(), "a");
             connect(&a, &b);
-            wait_for(|| a.borrow().disk.mail[1].status == Status::Submitted).await;
+            wait_for(|| mail(&a)[1].status == Status::Submitted).await;
             // The peer gets time to report an expiry. Without one it stays unknown.
-            assert_eq!(a.borrow().disk.mail[0].status, Status::Pending);
-            a.borrow_mut()
-                .edit(|d| {
-                    d.mail[0].message.created -= core::RECEIPT_GRACE;
-                    d.expire();
-                    Ok(())
-                })
-                .unwrap();
-            assert_eq!(a.borrow().disk.mail[0].status, Status::Uncertain);
-            assert_eq!(b.borrow().disk.mail.len(), 1);
-            assert_eq!(b.borrow().disk.mail[0].message.body, "recover");
+            assert_eq!(mail(&a)[0].status, Status::Pending);
+            change(&a, 0, |m| m.message.created -= core::RECEIPT_GRACE);
+            a.borrow_mut().edit(|_| Ok(())).unwrap();
+            assert_eq!(mail(&a)[0].status, Status::Uncertain);
+            assert_eq!(mail(&b).len(), 1);
+            assert_eq!(mail(&b)[0].message.body, "recover");
             assert_eq!(call(&a, &token, Action::Whoami).await.unwrap(), "sender@a");
         })
         .await;
@@ -960,21 +951,16 @@ async fn the_receiving_host_settles_messages_after_their_sender_ends() {
             assert_eq!(statuses(&a), [Status::Queued]);
             // Bob still gets it, and the resumed sender still gets the answer.
             let reg = b.borrow().disk.regs["bob"].clone();
-            let notice = delivery::next(&b, &reg).unwrap();
+            let notice = next(&b, &reg).unwrap();
             delivery::submit(&b, &reg, notice, async { Ok(()) })
                 .await
                 .unwrap();
             wait_for(|| statuses(&a) == [Status::Submitted]).await;
             // Only the sending host owes its agent a notice.
-            b.borrow_mut()
-                .edit(|d| {
-                    let mut row = d.mail[0].clone();
-                    row.status = Status::Queued;
-                    row.settle(&d.host, Status::Rejected);
-                    assert!(row.alert.is_none());
-                    Ok(())
-                })
-                .unwrap();
+            let mut row = mail(&b).remove(0);
+            row.status = Status::Queued;
+            row.settle("b", Status::Rejected);
+            assert!(row.alert.is_none());
             live(&a, "alice", true);
             wait_for(|| {
                 let c = b.borrow();
@@ -982,11 +968,11 @@ async fn the_receiving_host_settles_messages_after_their_sender_ends() {
                 routes.is_some_and(|r| r.sent.contains_key(&sent.id))
             })
             .await;
-            let question = b.borrow().disk.mail[0].clone();
+            let question = mail(&b)[0].clone();
             b.borrow_mut()
                 .send(&bob, "alice@a", "done".into(), false, Some(&question))
                 .unwrap();
-            wait_for(|| a.borrow().disk.answer(&sent).is_some()).await;
+            wait_for(|| answered(&a, &sent)).await;
         })
         .await;
 }
@@ -1024,12 +1010,7 @@ async fn an_unconfirmed_message_is_settled_on_reconnect() {
             assert_eq!(statuses(&a), [Pending, Uncertain, Pending]);
             online().await;
             wait_for(|| statuses(&a) == [Submitted, Submitted, Rejected]).await;
-            assert_eq!(b.borrow().disk.mail.len(), 2);
-            let alerts = |s: &Shared| {
-                let c = s.borrow();
-                let alerts = c.disk.mail.iter().map(|m| m.alert.is_some());
-                alerts.collect::<Vec<_>>()
-            };
+            assert_eq!(mail(&b).len(), 2);
             assert_eq!(alerts(&a), [false, false, true]);
 
             // The same holds when the recipient was replaced meanwhile.
@@ -1059,7 +1040,7 @@ async fn an_unconfirmed_message_is_settled_on_reconnect() {
             assert_eq!(statuses(&a)[4], Pending);
             state("available");
             wait_for(|| statuses(&a)[4] == Submitted).await;
-            assert_eq!(b.borrow().disk.mail.len(), 3);
+            assert_eq!(mail(&b).len(), 3);
         })
         .await;
 }
@@ -1081,7 +1062,7 @@ async fn a_lost_reply_can_be_sent_again_after_resuming() {
                 .send(&bob, "alice@a", "question".into(), true, None)
                 .unwrap();
             wait_for(|| statuses(&b) == [Status::Submitted]).await;
-            let question = a.borrow().disk.mail[0].clone();
+            let question = mail(&a)[0].clone();
             let reply = |body: &str| {
                 let alice = a.borrow().resolve("alice@a").unwrap();
                 a.borrow_mut()
@@ -1101,8 +1082,9 @@ async fn a_lost_reply_can_be_sent_again_after_resuming() {
             })
             .await;
             reply("again").unwrap();
-            wait_for(|| b.borrow().disk.answer(&asked).is_some()).await;
-            assert_eq!(b.borrow().disk.answer(&asked).unwrap().body, "again");
+            wait_for(|| answered(&b, &asked)).await;
+            let answer = b.borrow().disk.answer(&asked).unwrap().unwrap();
+            assert_eq!(answer.body, "again");
 
             // Revoking settles what is waiting here but cannot recall what was sent.
             // An answer that was never confirmed leaves the question open.
@@ -1115,7 +1097,7 @@ async fn a_lost_reply_can_be_sent_again_after_resuming() {
                 statuses(&a),
                 [Status::Rejected, Status::Rejected, Status::Uncertain]
             );
-            assert!(a.borrow().disk.answer(&question.message).is_none());
+            assert!(!answered(&a, &question.message));
         })
         .await;
 }
@@ -1154,7 +1136,7 @@ async fn short_names_require_unique_agents_and_never_appear_on_the_wire() {
             .unwrap_err()
             .to_string();
             assert!(err.contains("worker@worker") && err.contains("worker@mac"));
-            assert!(a.borrow().disk.mail.is_empty());
+            assert!(mail(&a).is_empty());
             call(
                 &a,
                 &sender,
@@ -1165,8 +1147,8 @@ async fn short_names_require_unique_agents_and_never_appear_on_the_wire() {
             )
             .await
             .unwrap();
-            wait_for(|| b.borrow().disk.mail.len() == 1).await;
-            assert_eq!(b.borrow().disk.mail[0].message.to, "worker@mac");
+            wait_for(|| mail(&b).len() == 1).await;
+            assert_eq!(mail(&b)[0].message.to, "worker@mac");
         })
         .await;
 }
@@ -1200,24 +1182,15 @@ async fn only_an_unambiguous_recipient_lookup_records_a_fetch() {
         call(&s, &sender, lookup(true)).await.unwrap()[0]["receipt"],
         "submitted"
     );
-    let mut second = s.borrow().disk.mail[0].clone();
+    let mut second = mail(&s)[0].clone();
     second.message.from = "other@peer".into();
-    s.borrow_mut()
-        .edit(|d| {
-            d.mail.push(second);
-            Ok(())
-        })
-        .unwrap();
+    s.borrow_mut().edit(|d| d.mail.insert(&second)).unwrap();
     let result = call(&s, &receiver, lookup(false)).await.unwrap();
     assert_eq!(result.as_array().unwrap().len(), 2);
-    assert!(s.borrow().disk.mail.iter().all(|row| !row.fetched));
-    s.borrow_mut()
-        .edit(|d| {
-            d.mail.pop();
-            d.mail[0].status = Status::Uncertain;
-            Ok(())
-        })
-        .unwrap();
+    assert!(mail(&s).iter().all(|row| !row.fetched));
+    // Without the other sender's message, the lookup is unambiguous.
+    change(&s, 1, |m| m.message.to = "other@home".into());
+    set(&s, 0, Status::Uncertain);
     let result = call(&s, &receiver, lookup(false)).await.unwrap();
     assert_eq!(result[0]["receipt"], "received");
     assert_eq!(result[0]["status"], "uncertain");
@@ -1243,26 +1216,19 @@ async fn an_answered_request_no_longer_needs_a_notice() {
         call(&s, &alice, send).await.unwrap();
     }
     // Hold both requests as a busy live agent would.
-    s.borrow_mut()
-        .edit(|d| {
-            d.mail.iter_mut().for_each(|m| m.status = Status::Queued);
-            Ok(())
-        })
-        .unwrap();
+    change_all(&s, |m| m.status = Status::Queued);
     let bob_reg = s.borrow().disk.regs["bob"].clone();
-    let next = || delivery::next(&s, &bob_reg).map(|m| m.body);
+    let next = || next(&s, &bob_reg).map(|m| m.body);
     assert_eq!(next().as_deref(), Some("answered early"));
-    let id = s.borrow().disk.mail[0].message.id.clone();
+    let id = mail(&s)[0].message.id.clone();
     let reply = Action::Reply {
         id,
         body: "done".into(),
     };
     call(&s, &bob, reply).await.unwrap();
     assert_eq!(next().as_deref(), Some("still open"));
-    let c = s.borrow();
-    assert_eq!(c.disk.mail[0].status, Status::Submitted);
-    assert_eq!(c.disk.receipt(&c.disk.mail[0]), "answered");
-    assert_eq!(c.disk.mail[1].status, Status::Queued);
+    assert_eq!(statuses(&s)[..2], [Status::Submitted, Status::Queued]);
+    assert_eq!(receipt(&s, 0), "answered");
 }
 
 #[tokio::test]
@@ -1276,38 +1242,21 @@ async fn failed_messages_notify_their_sender_once() {
             .send(from, to, body.into(), asked, None)
             .unwrap()
     };
-    let alerts = || {
-        let c = s.borrow();
-        let alerts = c.disk.mail.iter().map(|m| m.alert.is_some());
-        alerts.collect::<Vec<_>>()
-    };
     let due = || {
         // Skip the delay.
-        s.borrow_mut()
-            .edit(|d| {
-                d.mail
-                    .iter_mut()
-                    .for_each(|m| m.alert = m.alert.and(Some(0)));
-                Ok(())
-            })
-            .unwrap();
+        change_all(&s, |m| m.alert = m.alert.and(Some(0)));
         let reg = s.borrow().disk.regs["alice"].clone();
-        let notice = delivery::due(&s, &reg);
+        let notice = delivery::due(&s, &reg).unwrap();
         (reg, notice)
     };
 
     let first = send(&alice, "bob@home", "private one", true);
     let second = send(&alice, "bob@home", "private two", false);
     send(&alice, "bob@home", "read", false);
-    s.borrow_mut()
-        .edit(|d| {
-            d.mail[2].fetched = true;
-            Ok(())
-        })
-        .unwrap();
+    change(&s, 2, |m| m.fetched = true);
     // A failed reply leaves its question open, so it needs no notice.
     send(&bob, "alice@home", "question", true);
-    let question = s.borrow().disk.mail[3].clone();
+    let question = mail(&s)[3].clone();
     s.borrow_mut()
         .send(&alice, "bob@home", "reply".into(), false, Some(&question))
         .unwrap();
@@ -1317,10 +1266,10 @@ async fn failed_messages_notify_their_sender_once() {
         statuses(&s),
         [Rejected, Rejected, Rejected, Submitted, Rejected]
     );
-    assert_eq!(alerts(), [true, true, true, false, false]);
+    assert_eq!(alerts(&s), [true, true, true, false, false]);
     let reg = s.borrow().disk.regs["alice"].clone();
     assert!(
-        delivery::due(&s, &reg).is_none(),
+        delivery::due(&s, &reg).unwrap().is_none(),
         "a receipt may still come"
     );
 
@@ -1341,7 +1290,7 @@ async fn failed_messages_notify_their_sender_once() {
     // Even an unconfirmed notice is never repeated, and it changes no status.
     let lost = delivery::deliver(&s, &reg, notice, async { anyhow::bail!("lost") }).await;
     assert!(lost.is_err());
-    assert_eq!(s.borrow().disk.mail[0].status, Rejected);
+    assert_eq!(mail(&s)[0].status, Rejected);
     assert!(due().1.is_none());
 
     // An uncertain message waits longer, and a later receipt cancels the notice.
@@ -1349,19 +1298,15 @@ async fn failed_messages_notify_their_sender_once() {
     let alice = reg.agent.clone();
     send(&alice, "bob@home", "maybe", false);
     let bob_reg = s.borrow().disk.regs["bob"].clone();
-    let next = delivery::next(&s, &bob_reg).unwrap();
+    let next = next(&s, &bob_reg).unwrap();
     let failed = async { anyhow::bail!("no confirmation") as Result<()> };
     assert!(delivery::submit(&s, &bob_reg, next, failed).await.is_err());
     assert_eq!(*statuses(&s).last().unwrap(), Uncertain);
-    assert!(s.borrow().disk.mail.last().unwrap().alert.unwrap() > core::now() + 50);
+    assert!(mail(&s).last().unwrap().alert.unwrap() > core::now() + 50);
     assert!(due().1.is_some());
     let settle = |status| {
-        s.borrow_mut()
-            .edit(|d| {
-                d.mail.last_mut().unwrap().settle("home", status);
-                Ok(())
-            })
-            .unwrap()
+        let last = mail(&s).len() - 1;
+        change(&s, last, |m| m.settle("home", status))
     };
     settle(Submitted);
     assert!(due().1.is_none());
@@ -1382,7 +1327,7 @@ async fn failed_messages_notify_their_sender_once() {
         matches!(notice, delivery::Notice::Message(_)),
         "messages first"
     );
-    let last = s.borrow().disk.mail.len() - 1;
+    let last = mail(&s).len() - 1;
     set(&s, last, Submitted);
     let text = due().1.unwrap().text(false, true).unwrap();
     assert!(text.contains("12 messages") && text.contains("and 2 more in your history"));
@@ -1413,8 +1358,7 @@ async fn a_blocking_ask_that_reports_the_failure_needs_no_notice() {
         let error = result.unwrap_err().to_string();
         assert_eq!(error.contains("Rejected"), reported, "{error}");
         assert_eq!(error.contains("timed out"), !reported, "{error}");
-        let c = s.borrow();
-        let row = c.disk.mail.last().unwrap();
+        let row = mail(&s).pop().unwrap();
         assert_eq!(row.status, Status::Rejected);
         assert_eq!(row.alert.is_none(), reported);
     }
@@ -1431,21 +1375,18 @@ async fn a_full_history_drops_the_oldest_delivered_message() {
         body: body.into(),
     };
     call(&s, &alice, send("seed")).await.unwrap();
+    let mut row = mail(&s).remove(0);
     s.borrow_mut()
         .edit(|d| {
-            while d.mail.len() < core::CAP {
-                let mut row = d.mail[0].clone();
+            for _ in 1..core::CAP {
                 row.message.id = core::id();
-                d.mail.push(row);
+                d.mail.insert(&row)?;
             }
-            d.mail[0].status = Status::Queued;
             Ok(())
         })
         .unwrap();
-    let ids = || -> Vec<String> {
-        let c = s.borrow();
-        c.disk.mail.iter().map(|m| m.message.id.clone()).collect()
-    };
+    set(&s, 0, Status::Queued);
+    let ids = || -> Vec<String> { mail(&s).into_iter().map(|m| m.message.id).collect() };
     let before = ids();
     let sent = call(&s, &alice, send("newest")).await.unwrap();
     let after = ids();
@@ -1455,28 +1396,9 @@ async fn a_full_history_drops_the_oldest_delivered_message() {
     assert_eq!(sent["id"], after[core::CAP - 1].as_str());
 
     // Refuse new work only if nothing can be dropped safely.
-    s.borrow_mut()
-        .edit(|d| {
-            d.mail
-                .iter_mut()
-                .for_each(|m| m.status = Status::Submitting);
-            Ok(())
-        })
-        .unwrap();
+    change_all(&s, |m| m.status = Status::Submitting);
     assert!(call(&s, &alice, send("refused")).await.is_err());
     assert_eq!(ids(), after);
-}
-
-#[test]
-fn legacy_mail_row_without_fetch_marker_is_accepted() {
-    let row: core::Mail = serde_json::from_value(json!({
-        "message":{"id":core::id(),"from":"a@home","to":"b@home","src":core::id(),"dst":core::id(),
-            "body":"old","asked":false,"reply_to":null,"created":core::now()},
-        "status":"submitted"
-    }))
-    .unwrap();
-    assert!(!row.fetched);
-    assert_eq!(row.status, Status::Submitted);
 }
 
 #[tokio::test]
@@ -1498,21 +1420,20 @@ async fn local_history_checks_sides_and_historical_addresses_even_when_offline()
     let first = sent["id"].as_str().unwrap();
     s.borrow_mut()
         .edit(|d| {
-            let mut row = d.mail[0].clone();
+            let mut row = d.mail.select("true", &[])?.remove(0);
             row.message.id = core::id();
             row.message.to = "other@away".into();
             row.message.dst = core::id();
             row.message.created -= 3600;
             row.message.body = "offline".into();
-            d.mail.push(row.clone());
+            d.mail.insert(&row)?;
             // A remote source chooses its own session ID, even one equal to Alice's.
             row.message.id = core::id();
             row.message.from = "other@away".into();
             row.message.to = "other@home".into();
             row.message.dst = d.regs["other"].agent.session.clone();
             row.message.body = "unrelated".into();
-            d.mail.push(row);
-            Ok(())
+            d.mail.insert(&row)
         })
         .unwrap();
     let query = |args: Value| Action::History {
@@ -1538,31 +1459,187 @@ async fn local_history_checks_sides_and_historical_addresses_even_when_offline()
     assert_eq!(rows.as_array().unwrap().len(), 1);
 
     // Duplicated IDs must not cause a full read of an arbitrary body.
-    s.borrow_mut()
-        .edit(|d| {
-            d.mail[1].message.id = first.to_string();
-            Ok(())
-        })
-        .unwrap();
+    change(&s, 1, |m| m.message.id = first.to_string());
     let read = || Action::Read {
         id: first.to_owned(),
     };
     assert!(call(&s, &token, read()).await.is_err());
+    // In one change, because the next one removes them.
+    let rows = mail(&s);
     s.borrow_mut()
         .edit(|d| {
-            for row in &mut d.mail {
+            for mut row in rows {
                 row.message.created -= core::RETENTION;
+                d.mail.replace(&row)?;
             }
             Ok(())
         })
         .unwrap();
     assert!(call(&s, &token, read()).await.is_err());
     assert_eq!(call(&s, &token, query(json!({}))).await.unwrap(), json!([]));
-    s.borrow_mut()
-        .edit(|d| {
-            d.expire();
-            Ok(())
+    s.borrow_mut().edit(|_| Ok(())).unwrap();
+    assert!(mail(&s).is_empty());
+    assert_eq!(call(&s, &token, query(json!({}))).await.unwrap(), json!([]));
+}
+
+#[tokio::test]
+async fn every_change_removes_old_messages_and_writes_only_what_differs() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let alice = live(&s, "alice", false);
+    reg(&s, "bob").await;
+    for body in ["old", "recent", "it's \"new\"\n🦀"] {
+        s.borrow_mut()
+            .send(&alice, "bob@home", body.into(), false, None)
+            .unwrap();
+    }
+    change(&s, 1, |m| m.message.created -= core::RETENTION - 60);
+    let bodies = || -> Vec<String> { mail(&s).into_iter().map(|m| m.message.body).collect() };
+    let written = || s.borrow().disk.mail.store.changes();
+    let state = |state: &str| {
+        let before = written();
+        s.borrow_mut()
+            .edit(|d| {
+                d.regs.get_mut("alice").unwrap().agent.state = state.into();
+                Ok(())
+            })
+            .unwrap();
+        written() - before
+    };
+    assert_eq!(state("working"), 1, "one agent row");
+    assert_eq!(state("working"), 0, "nothing changed");
+    let revision = s.borrow().revision;
+    s.borrow_mut().edit(|_| Ok(())).unwrap();
+    assert_eq!(s.borrow().revision, revision);
+    assert_eq!(bodies().len(), 3);
+
+    change(&s, 0, |m| m.message.created -= core::RETENTION);
+    // Any change will do, even one that has nothing to do with messages.
+    assert_eq!(state("idle"), 2, "one agent row and one old message");
+    assert_eq!(bodies(), ["recent", "it's \"new\"\n🦀"]);
+    drop(s);
+    let s = node(dir.path(), "home");
+    assert_eq!(mail(&s).len(), 2);
+    assert_eq!(s.borrow().disk.regs["alice"].agent.state, "unavailable");
+}
+
+#[tokio::test]
+async fn a_failed_change_leaves_everything_as_it_was() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let alice = live(&s, "alice", false);
+    let bob = reg(&s, "bob").await;
+    let send = |body: &str| {
+        s.borrow_mut()
+            .send(&alice, "bob@home", body.into(), false, None)
+    };
+    send("kept").unwrap();
+    let before = mail(&s);
+    let unchanged = || {
+        let c = s.borrow();
+        assert!(c.disk.regs.contains_key("alice") && c.disk.trust.is_empty());
+        assert_eq!(mail(&s), before);
+    };
+    let failed = s.borrow_mut().edit(|d| {
+        d.regs.remove("alice");
+        d.mail.drop_oldest(1)?;
+        anyhow::bail!("stopped halfway") as Result<()>
+    });
+    assert!(failed.is_err());
+    unchanged();
+    // Two agents cannot share a session. The database refuses the second one.
+    let twin = s.borrow().disk.regs["alice"].clone();
+    let failed = s.borrow_mut().edit(|d| {
+        d.regs.insert("twin".into(), twin);
+        Ok(())
+    });
+    assert!(failed.unwrap_err().to_string().contains("UNIQUE"));
+    unchanged();
+    // Another program that keeps reading the file blocks the commit.
+    let reader = store::Store::open(&dir.path().join("home"), None).unwrap();
+    reader
+        .each("SELECT seq FROM messages", &[], |_| {
+            assert!(send("blocked").unwrap_err().to_string().contains("locked"));
+            Ok(false)
         })
         .unwrap();
-    assert_eq!(call(&s, &token, query(json!({}))).await.unwrap(), json!([]));
+    unchanged();
+    send("works again").unwrap();
+    assert_eq!(mail(&s).len(), 2);
+    drop(s);
+    let s = node(dir.path(), "home");
+    assert_eq!(mail(&s).len(), 2);
+    assert_eq!(call(&s, &bob, Action::Whoami).await.unwrap(), "bob@home");
+}
+
+#[tokio::test]
+async fn only_this_database_version_is_opened() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("relay.sqlite");
+    let open = |host: Option<&str>| {
+        let result = Core::open(&path, host.map(String::from));
+        result.map(|_| ()).map_err(|e| e.to_string())
+    };
+    // A first start that forgets the host name does not spoil the next one.
+    assert!(open(None).unwrap_err().contains("--host"));
+    assert!(open(Some("no good")).unwrap_err().contains("invalid host"));
+    open(Some("home")).unwrap();
+    open(None).unwrap();
+    assert!(open(Some("other")).unwrap_err().contains("differs"));
+    // The first format, a later version, and a file that is no database.
+    let other = |sql: &str| {
+        fs::remove_file(&path).unwrap();
+        let status = std::process::Command::new("python3")
+            .args([
+                "-Ic",
+                "import sqlite3,sys; sqlite3.connect(sys.argv[1]).executescript(sys.argv[2])",
+            ])
+            .args([path.as_os_str(), sql.as_ref()])
+            .status();
+        assert!(status.unwrap().success());
+    };
+    for sql in [
+        "CREATE TABLE state_v1 (id INTEGER PRIMARY KEY, doc TEXT); INSERT INTO state_v1 VALUES (1, '{}')",
+        "CREATE TABLE messages (id TEXT); PRAGMA user_version=3",
+    ] {
+        other(sql);
+        let before = fs::read(&path).unwrap();
+        assert!(
+            open(Some("home"))
+                .unwrap_err()
+                .contains("another Relay version")
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    fs::write(&path, "x".repeat(4096)).unwrap();
+    assert!(open(Some("home")).unwrap_err().contains("not a database"));
+}
+
+#[tokio::test]
+async fn frequent_checks_do_not_read_every_message() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempdir().unwrap();
+            let (a, b) = (node(dir.path(), "a"), node(dir.path(), "b"));
+            let alice = reg(&a, "alice").await;
+            let bob = reg(&b, "bob").await;
+            trust(&b, "a", invite(&a, "b").await).await;
+            connect(&a, &b);
+            wait_for(|| a.borrow().resolve("bob@b").is_ok()).await;
+            // Peer links, a waiting ask and notices all look again and again.
+            let (reply, ()) =
+                tokio::join!(ask(&a, &alice, "bob@b"), answer(&b, &bob, "All indexed"));
+            assert_eq!(reply, "All indexed");
+            for s in [&a, &b] {
+                let agents = s.borrow().disk.regs.clone();
+                for r in agents.values() {
+                    assert!(delivery::due(s, r).unwrap().is_none());
+                }
+                let mut scans = s.borrow().disk.mail.scans();
+                // Only this test and the inbox may do that.
+                scans.retain(|q| !q.contains("WHERE true") && !q.contains("CASE WHEN ?1"));
+                assert_eq!(scans, Vec::<String>::new());
+            }
+        })
+        .await;
 }

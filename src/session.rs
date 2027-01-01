@@ -125,31 +125,15 @@ fn socket_stamp(socket: &fs::Metadata) -> String {
     format!("v2:{}:{}:{birth}", socket.dev(), socket.ino())
 }
 
-fn verified_stamp(path: &Path, saved: &str) -> Result<String, &'static str> {
+fn check_stamp(path: &Path, saved: &str) -> Result<(), &'static str> {
     let socket = checked_socket(path).map_err(|e| match e.downcast_ref::<std::io::Error>() {
         Some(err) if err.kind() == std::io::ErrorKind::NotFound => "socket missing",
         _ => "socket verification failed",
     })?;
-    let current = socket_stamp(&socket);
-    if saved == current {
-        return Ok(current);
-    }
-    if saved.starts_with("v2:") {
+    if saved != socket_stamp(&socket) {
         return Err("socket replaced");
     }
-    // Older daemons and clients recorded ctime. Only upgrade an exact
-    // match, since the original birth time is unknown.
-    let legacy = format!(
-        "{}-{}-{}-{}",
-        socket.dev(),
-        socket.ino(),
-        socket.ctime(),
-        socket.ctime_nsec()
-    );
-    if saved != legacy {
-        return Err("legacy socket identity changed");
-    }
-    Ok(current)
+    Ok(())
 }
 
 impl Session {
@@ -204,10 +188,7 @@ impl Session {
             {
                 Err("terminal session ended")
             }
-            Self::Claude { path, stamp } => Ok(Self::Claude {
-                path: path.clone(),
-                stamp: verified_stamp(path, stamp)?,
-            }),
+            Self::Claude { path, stamp } => check_stamp(path, stamp).map(|()| self.clone()),
             _ => Ok(self.clone()),
         }
     }
@@ -345,7 +326,7 @@ async fn reconcile(s: &Shared, mut r: Registration) -> Result<()> {
             Ok(())
         })?;
     }
-    let Some(notice) = delivery::due(s, &r) else {
+    let Some(notice) = delivery::due(s, &r)? else {
         return Ok(());
     };
     let path = match &session {
@@ -520,19 +501,15 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_requires_the_complete_legacy_socket_stamp() {
+    fn a_socket_in_a_shared_directory_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let path = dir.path().join("inbox");
         let _listener = UnixListener::bind(&path).unwrap();
-        let meta = checked_socket(&path).unwrap();
-        let prefix = format!("{}-{}-{}", meta.dev(), meta.ino(), meta.ctime());
-        let legacy = format!("{prefix}-{}", meta.ctime_nsec());
-        let stale = format!("{prefix}-{}", meta.ctime_nsec() ^ 1);
-        let current = verified_stamp(&path, &legacy).unwrap();
-        assert_ne!(legacy, current);
-        assert!(verified_stamp(&path, &stale).is_err());
+        let stamp = socket_stamp(&checked_socket(&path).unwrap());
+        assert_eq!(check_stamp(&path, &stamp), Ok(()));
+        assert_eq!(check_stamp(&path, "v2:1:1:1"), Err("socket replaced"));
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o770)).unwrap();
-        assert!(verified_stamp(&path, &current).is_err());
+        assert!(check_stamp(&path, &stamp).is_err());
     }
 }

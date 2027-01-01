@@ -1,4 +1,8 @@
-use crate::store::Store;
+use crate::{
+    history::Identities,
+    mail::{Mail, Mailbox},
+    store::Store,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -77,13 +81,13 @@ impl Agent {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Registration {
     pub agent: Agent,
     pub binding: String,
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Trust {
     pub key: String,
     pub node: Option<String>,
@@ -145,69 +149,6 @@ impl Message {
         }
     }
 }
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
-pub struct Mail {
-    pub message: Message,
-    pub status: Status,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub fetched: bool,
-    // Pin an accepted recovered answer to its original pair locally. Never
-    // change the live endpoints on the wire or trust a peer-supplied override.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    original_sessions: Option<(String, String)>,
-    // When to tell the local sender that this message failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alert: Option<u64>,
-}
-
-impl Mail {
-    pub fn answers(&self, question: &Message) -> bool {
-        let m = &self.message;
-        m.reply_to.as_ref() == Some(&question.id)
-            && m.from == question.to
-            && m.to == question.from
-            && match &self.original_sessions {
-                Some((src, dst)) => src == &question.src && dst == &question.dst,
-                None => m.src == question.dst && m.dst == question.src,
-            }
-    }
-
-    // Record a reported status. Only the first failure of a message that was still
-    // on its way owes the sender a notice. A lost reply leaves its question open
-    // instead. The delay lets a read receipt arrive first.
-    pub fn settle(&mut self, host: &str, status: Status) {
-        let active = self.status.waiting() || self.status == Status::Submitting;
-        self.status = status;
-        if status == Status::Submitted {
-            self.alert = None;
-        } else if active
-            && !status.waiting()
-            && self.message.sender() == host
-            && self.message.reply_to.is_none()
-        {
-            let delay = if status == Status::Uncertain { 60 } else { 5 };
-            self.alert = Some(now() + delay);
-        }
-    }
-
-    // The recipient's host decides the outcome, so its final receipt also
-    // replaces a local guess. Nothing undoes a submission.
-    pub fn corrected_by(&self, receipt: Status) -> bool {
-        self.status != receipt
-            && match self.status {
-                Status::Submitted => false,
-                Status::Pending => true,
-                _ => !receipt.waiting(),
-            }
-    }
-
-    pub fn recoverable(&self) -> bool {
-        self.message.reply_to.is_none()
-            && self.status == Status::Submitted
-            && now().saturating_sub(self.message.created) < RETENTION
-    }
-}
-
 // Sent only to the peer that already participated in each exchange.
 // Keys are original message IDs. Values are current delivery sessions.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -216,18 +157,107 @@ pub struct ReplyRoutes {
     pub received: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
+/// What the daemon stores. The short lists are also kept in memory because it
+/// checks them several times a second. Messages stay in the database.
+#[derive(Clone)]
 pub struct Disk {
     pub host: String,
     pub identity: String,
     pub trust: BTreeMap<String, Trust>,
     pub regs: BTreeMap<String, Registration>,
-    pub mail: Vec<Mail>,
-    #[serde(default)]
-    pub identities: crate::history::Identities,
+    pub identities: Identities,
+    pub mail: Mailbox,
 }
 
 impl Disk {
+    fn load(store: Store) -> Result<Self> {
+        let setting = |key: &str| -> Result<String> {
+            let rows = store.query(
+                "SELECT value FROM settings WHERE key=?1",
+                &[key.into()],
+                |row| row.text(0),
+            )?;
+            rows.into_iter().next().context("incomplete relay database")
+        };
+        let trust = store.query("SELECT host, key, node, ssh, pinned FROM peers", &[], |r| {
+            let peer = Trust {
+                key: r.text(1)?,
+                node: r.maybe(2)?,
+                ssh: r.maybe(3)?,
+                pinned: r.maybe(4)?,
+            };
+            Ok((r.text(0)?, peer))
+        })?;
+        let regs = store.query(
+            "SELECT name, session, provider, adapter, state, binding FROM agents",
+            &[],
+            |r| {
+                let agent = Agent {
+                    name: r.text(0)?,
+                    session: r.text(1)?,
+                    provider: r.text(2)?,
+                    adapter: r.text(3)?,
+                    state: r.text(4)?,
+                };
+                let binding = r.text(5)?;
+                Ok((agent.name.clone(), Registration { agent, binding }))
+            },
+        )?;
+        Ok(Self {
+            host: setting("host")?,
+            identity: setting("identity")?,
+            trust: trust.into_iter().collect(),
+            regs: regs.into_iter().collect(),
+            identities: Identities::load(&store)?,
+            mail: Mailbox::new(store),
+        })
+    }
+
+    // Save the short lists. Only entries that differ are written.
+    fn save(&self, old: &Self) -> Result<()> {
+        let store = &self.mail.store;
+        for host in old.trust.keys().filter(|k| !self.trust.contains_key(*k)) {
+            store.run("DELETE FROM peers WHERE host=?1", &[host.into()])?;
+        }
+        for (host, p) in &self.trust {
+            if old.trust.get(host) != Some(p) {
+                store.run(
+                    "INSERT INTO peers (host, key, node, ssh, pinned) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT (host) DO UPDATE SET key=?2, node=?3, ssh=?4, pinned=?5",
+                    &[
+                        host.into(),
+                        (&p.key).into(),
+                        (&p.node).into(),
+                        (&p.ssh).into(),
+                        (&p.pinned).into(),
+                    ],
+                )?;
+            }
+        }
+        for name in old.regs.keys().filter(|k| !self.regs.contains_key(*k)) {
+            store.run("DELETE FROM agents WHERE name=?1", &[name.into()])?;
+        }
+        for (name, r) in &self.regs {
+            if old.regs.get(name) != Some(r) {
+                store.run(
+                    "INSERT INTO agents (name, session, provider, adapter, state, binding)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT (name) DO UPDATE
+                     SET session=?2, provider=?3, adapter=?4, state=?5, binding=?6",
+                    &[
+                        name.into(),
+                        (&r.agent.session).into(),
+                        (&r.agent.provider).into(),
+                        (&r.agent.adapter).into(),
+                        (&r.agent.state).into(),
+                        (&r.binding).into(),
+                    ],
+                )?;
+            }
+        }
+        self.identities.save(&old.identities, store)
+    }
+
     pub fn available(&self, name: &str) -> Option<&Agent> {
         self.regs
             .get(name)
@@ -245,52 +275,41 @@ impl Disk {
             .filter_map(|k| self.available(k).map(|a| (k.clone(), a.clone())))
             .collect()
     }
-    pub fn expire(&mut self) {
+    // Remove old messages and identities, and give up on undelivered messages.
+    fn expire(&mut self) -> Result<()> {
         let t = now();
-        self.mail
-            .retain(|m| t.saturating_sub(m.message.created) < RETENTION);
-        let mut keep = self
-            .regs
-            .values()
-            .map(|r| r.agent.session.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        for row in &self.mail {
-            let m = &row.message;
-            if m.sender() == self.host {
-                keep.insert(&m.src);
-            }
-            if m.recipient() == self.host {
-                keep.insert(&m.dst);
-            }
-        }
+        self.mail.drop_older_than(t.saturating_sub(RETENTION))?;
+        let mut keep = self.mail.sessions(&self.host)?;
+        keep.extend(self.regs.values().map(|r| r.agent.session.clone()));
         self.identities.prune(&keep, t);
-        for m in &mut self.mail {
-            let age = t.saturating_sub(m.message.created);
-            if !m.status.waiting() || age < TTL {
-                continue;
-            }
+        let waiting = "status IN ('pending', 'queued') AND created<=?1";
+        for mut m in self.mail.select(waiting, &[t.saturating_sub(TTL).into()])? {
             if m.message.recipient() == self.host {
                 m.settle(&self.host, Status::Expired)
-            } else if age >= TTL + RECEIPT_GRACE {
+            } else if t.saturating_sub(m.message.created) >= TTL + RECEIPT_GRACE {
                 m.settle(&self.host, Status::Uncertain)
+            } else {
+                continue;
             }
+            self.mail.update(&m)?;
         }
+        Ok(())
     }
-    fn unpublish(&mut self, name: &str, reason: &str) {
+    fn unpublish(&mut self, name: &str, reason: &str) -> Result<()> {
         if let Some(r) = self.regs.remove(name) {
             self.identities.retire(&r.agent, reason);
             // Another host may already hold what this agent sent there.
             // Only its receipt can settle those messages.
-            for m in &mut self.mail {
-                if m.status.waiting()
-                    && m.message.recipient() == self.host
-                    && (m.message.dst == r.agent.session
-                        || (m.message.sender() == self.host && m.message.src == r.agent.session))
-                {
-                    m.settle(&self.host, Status::Rejected);
-                }
+            for mut m in self.mail.select(
+                "status IN ('pending', 'queued') AND recipient_host=?1
+                 AND (recipient_session=?2 OR (sender_host=?1 AND sender_session=?2))",
+                &[(&self.host).into(), (&r.agent.session).into()],
+            )? {
+                m.settle(&self.host, Status::Rejected);
+                self.mail.update(&m)?;
             }
         }
+        Ok(())
     }
     fn insert(
         &mut self,
@@ -298,53 +317,42 @@ impl Disk {
         status: Status,
         original_sessions: Option<(String, String)>,
     ) -> Result<()> {
-        self.expire();
-        let row = Mail {
-            message: msg,
-            status,
-            fetched: false,
-            original_sessions,
-            alert: None,
-        };
+        let row = Mail::new(msg, status, original_sessions);
+        let msg = &row.message;
         // An answer proves the request arrived, so it needs no further notice.
-        for request in &mut self.mail {
-            if request.status.waiting() && row.answers(&request.message) {
-                request.status = Status::Submitted;
+        if let Some(question) = &msg.reply_to {
+            let waiting = "id=?1 AND status IN ('pending', 'queued')";
+            for mut request in self.mail.select(waiting, &[question.into()])? {
+                if row.answers(&request.message) {
+                    request.status = Status::Submitted;
+                    self.mail.update(&request)?;
+                }
             }
         }
-        let msg = &row.message;
         let other = if msg.sender() == self.host {
             msg.recipient()
         } else {
             msg.sender()
         };
-        ensure!(
-            self.mail
-                .iter()
-                .filter(|m| m.status.waiting()
-                    && (m.message.sender() == other || m.message.recipient() == other))
-                .count()
-                < MAX_PENDING,
-            "peer queue full"
-        );
-        // Keep the newest messages, but never drop work still being delivered.
-        while self.mail.len() >= CAP {
-            let oldest = self
-                .mail
-                .iter()
-                .position(|m| !m.status.waiting() && m.status != Status::Submitting)
-                .context("history full of undelivered messages")?;
-            self.mail.remove(oldest);
+        let waiting = self.mail.count(
+            "status IN ('pending', 'queued') AND ?1 IN (sender_host, recipient_host)",
+            &[other.into()],
+        )?;
+        ensure!(waiting < MAX_PENDING, "peer queue full");
+        // Keep the newest messages.
+        let count = self.mail.count("true", &[])?;
+        if count >= CAP {
+            self.mail.drop_oldest(count + 1 - CAP)?;
         }
-        self.mail.push(row);
-        Ok(())
+        self.mail.insert(&row)
     }
     // A reply that failed before anyone read it leaves the question open.
     // So does one another host never confirmed. That host refuses a second
     // answer if the first did arrive.
-    pub fn answer(&self, question: &Message) -> Option<&Message> {
-        self.mail
-            .iter()
+    pub fn answer(&self, question: &Message) -> Result<Option<Message>> {
+        let rows = self.mail.select("reply_to=?1", &[(&question.id).into()])?;
+        Ok(rows
+            .into_iter()
             .find(|m| {
                 m.answers(question)
                     && (m.fetched
@@ -354,7 +362,7 @@ impl Disk {
                             _ => true,
                         })
             })
-            .map(|m| &m.message)
+            .map(|m| m.message))
     }
 }
 
@@ -377,71 +385,59 @@ pub struct Core {
     // Only live local API calls can consume replies instead of the adapter.
     // After a restart every queued reply is eligible for prompt delivery.
     pub waiting_asks: BTreeMap<String, String>,
-    store: Store,
+    // Counts stored changes, so that peer links need not look again without one.
+    pub revision: u64,
     pub links: BTreeMap<String, Link>,
     pub candidates: BTreeMap<String, Candidate>,
     pub tailscale_error: Option<String>,
 }
 impl Core {
     pub fn open(path: &Path, host: Option<String>) -> Result<Shared> {
-        let store = Store::open(path)?;
-        let mut disk = match store.load()? {
-            Some(d) => {
-                ensure!(
-                    host.as_ref().is_none_or(|h| *h == d.host),
-                    "host name differs from existing database"
-                );
-                d
-            }
-            None => Disk {
-                host: host.context("first start requires --host NAME")?,
-                identity: id(),
-                trust: BTreeMap::new(),
-                regs: BTreeMap::new(),
-                mail: vec![],
-                identities: Default::default(),
-            },
-        };
-        ensure!(valid(&disk.host), "invalid host name");
-        for r in disk.regs.values_mut() {
-            disk.identities.migrate(&r.agent)?;
-            // Normalize old socket stamps before accepting any local calls,
-            // including attempts to register the same inbox under another name.
-            if r.agent.adapter == "claude"
-                && let Ok(session) = serde_json::from_str::<crate::session::Session>(&r.binding)
-                && let Ok(current) = session.verified()
-            {
-                r.binding = serde_json::to_string(&current)?;
-            }
-            if r.agent.adapter != "manual" {
-                r.agent.state = "unavailable".into()
-            }
+        if let Some(host) = &host {
+            ensure!(valid(host), "invalid host name");
         }
-        for m in &mut disk.mail {
-            if m.status == Status::Submitting {
-                m.settle(&disk.host, Status::Uncertain)
-            }
-        }
-        disk.expire();
-        store.save(&disk)?;
-        Ok(Rc::new(RefCell::new(Self {
-            store,
+        let disk = Disk::load(Store::open(path, host.as_deref())?)?;
+        ensure!(
+            host.is_none_or(|h| h == disk.host),
+            "host name differs from existing database"
+        );
+        let mut core = Self {
             disk,
+            revision: 0,
             waiting_asks: BTreeMap::new(),
             links: BTreeMap::new(),
             candidates: BTreeMap::new(),
             tailscale_error: None,
-        })))
+        };
+        // Nothing is certain after a restart until each adapter checks again.
+        core.edit(|d| {
+            for r in d.regs.values_mut() {
+                if r.agent.adapter != "manual" {
+                    r.agent.state = "unavailable".into()
+                }
+            }
+            for mut m in d.mail.select("status='submitting'", &[])? {
+                m.settle(&d.host, Status::Uncertain);
+                d.mail.update(&m)?;
+            }
+            Ok(())
+        })?;
+        Ok(Rc::new(RefCell::new(core)))
     }
-    // A state transition becomes observable only after SQLite commits it.
+    // Every change also removes what is too old. A state transition becomes
+    // observable only after SQLite commits it.
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Disk) -> Result<T>) -> Result<T> {
         let mut next = self.disk.clone();
-        let r = f(&mut next)?;
-        if next != self.disk {
-            self.store.save(&next)?;
-            self.disk = next
-        }
-        Ok(r)
+        let store = self.disk.mail.store.clone();
+        let (result, changed) = store.transaction(|| {
+            next.expire()?;
+            let result = f(&mut next)?;
+            next.save(&self.disk)?;
+            Ok(result)
+        })?;
+        self.disk = next;
+        self.revision += u64::from(changed);
+        Ok(result)
     }
     pub fn publish(
         &mut self,
@@ -477,10 +473,7 @@ impl Core {
         if self.disk.regs.get(name) != Some(reg) {
             return Ok(());
         }
-        self.edit(|d| {
-            d.unpublish(name, reason);
-            Ok(())
-        })?;
+        self.edit(|d| d.unpublish(name, reason))?;
         eprintln!(
             "unpublished {name}@{} ({}): {reason}",
             self.disk.host, reg.agent.adapter
@@ -543,7 +536,7 @@ impl Core {
                 && !matches!(old.status, Status::Expired | Status::Rejected),
             "message no longer eligible"
         );
-        ensure!(self.disk.answer(q).is_none(), "already answered");
+        ensure!(self.disk.answer(q)?.is_none(), "already answered");
         if responder.session == q.dst && requester.session == q.src {
             return Ok(None);
         }
@@ -622,12 +615,12 @@ impl Core {
             uid(&m.id) && m.sender() == host && m.recipient() == self.disk.host,
             "invalid routing"
         );
-        if let Some(old) = self
+        let known = "id=?1 AND sender_host=?2";
+        let known = self
             .disk
             .mail
-            .iter()
-            .find(|r| r.message.id == m.id && r.message.sender() == host)
-        {
+            .select(known, &[(&m.id).into(), host.into()])?;
+        if let Some(old) = known.first() {
             ensure!(old.message == m, "conflicting duplicate");
             return Ok(old.status);
         }
@@ -642,15 +635,11 @@ impl Core {
         ensure!(target.session == m.dst, "recipient replaced");
         let original_sessions = if let Some(rid) = &m.reply_to {
             ensure!(uid(rid) && !m.asked, "invalid reply");
-            let original = self
-                .disk
-                .mail
-                .iter()
-                .find(|row| {
-                    let q = &row.message;
-                    q.id == *rid && q.from == m.to && q.to == m.from
-                })
-                .context("unknown question")?;
+            let original = self.disk.mail.select(
+                "id=?1 AND sender=?2 AND recipient=?3",
+                &[rid.into(), (&m.to).into(), (&m.from).into()],
+            )?;
+            let original = original.first().context("unknown question")?;
             self.reply_sessions(original, &source, &target)?
         } else {
             None

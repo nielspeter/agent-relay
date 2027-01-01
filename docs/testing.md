@@ -23,7 +23,7 @@ python3 tests/mcp_prompts.py ./relay
 python3 tests/install.py .
 ```
 
-These tests use disposable state. The history test checks recovery, isolation, migration and receipts. To test an upgrade from an actual older binary, run `python3 tests/history.py ./relay /path/to/0.1.x/relay`. The smoke test uses a local SSH stand-in. For a live deployment follow the [two-host acceptance test](protocol.md#two-host-acceptance-test).
+These tests use disposable state. The history test checks recovery, isolation, restarts and receipts. The smoke test uses a local SSH stand-in. For a live deployment follow the [two-host acceptance test](protocol.md#two-host-acceptance-test).
 
 ## Optional client checks
 
@@ -37,7 +37,7 @@ The following checks use installed client programs, temporary homes and local mo
 
 A loaded Codex thread can outlive its terminal and still appear `idle`. A submitted message may still be waiting for the agent to read it. Check the [receipt](../README.md#check-a-receipt) before retrying.
 
-The standalone test changes permissions on a simulated Claude inbox, restarts the daemon, and checks delivery and removal diagnostics. During an upgrade, Relay converts an older socket binding only if its saved metadata still matches. If it already changed, check `relay doctor NAME@HOST` and `relay_whoami` before re-registering. A new Claude process normally has a new inbox.
+The standalone test changes permissions on a simulated Claude inbox, restarts the daemon, and checks delivery and removal diagnostics. If a registration disappears, check `relay doctor NAME@HOST` and `relay_whoami` before re-registering. A new Claude process normally has a new inbox.
 
 ## Live Linux and macOS results
 

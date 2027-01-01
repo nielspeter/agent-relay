@@ -153,7 +153,7 @@ pub async fn verify(reg: &Registration) -> Result<()> {
 }
 
 async fn deliver(s: &Shared, r: &Registration) -> Result<()> {
-    let Some(notice) = crate::delivery::due(s, r) else {
+    let Some(notice) = crate::delivery::due(s, r)? else {
         return Ok(());
     };
     let Observation::Same(state) = observe(r, &agents().await?).await else {

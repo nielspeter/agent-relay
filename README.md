@@ -43,7 +43,7 @@ The installer puts the binary in `~/.local/bin`. Add `--codex-skill` or `--claud
 | Linux ARM64 with glibc | `aarch64-unknown-linux-gnu` |
 | Linux x86-64 with glibc | `x86_64-unknown-linux-gnu` |
 
-The command, MCP server and skill are all named `relay`. The default data directory is `~/.agent-relay`. Upgrading from `remote-a2a`? Follow the [migration guide](docs/services.md#migrate-from-remote-a2a) before starting the new service. The first default startup moves your existing database and preserves pairings, messages and registrations.
+The command, MCP server and skill are all named `relay`. The default data directory is `~/.agent-relay`. Upgrading from `remote-a2a`? Follow the [migration guide](docs/services.md#migrate-from-remote-a2a) before starting the new service. A database from that time has [another format](docs/services.md#database-format) and is not converted.
 
 ## Try it locally
 
