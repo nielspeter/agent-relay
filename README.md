@@ -122,7 +122,7 @@ Agents only get messages from your own machine and from machines you have paired
 
 ## Status
 
-Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. Relay depends on how Claude Code and Codex receive messages, and both can still change that. The Mac program is not signed by Apple yet. Use the script or Homebrew, because macOS blocks a copy that was downloaded in a browser.
+Version 0.3.1 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. Relay depends on how Claude Code and Codex receive messages, and both can still change that. The Mac program is not signed by Apple yet. Use the script or Homebrew, because macOS blocks a copy that was downloaded in a browser.
 
 ## License
 

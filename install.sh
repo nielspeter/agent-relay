@@ -2,7 +2,7 @@
 # Install the latest Agent Relay release for this user, without root:
 #   curl -fsSL https://raw.githubusercontent.com/nielspeter/agent-relay/main/install.sh | sh
 # Options go to the installer in the package, for example: | sh -s -- --upgrade
-# RELAY_VERSION=0.3.0 selects a version. RELAY_DOWNLOAD selects another place for the packages.
+# RELAY_VERSION=0.3.1 selects a version. RELAY_DOWNLOAD selects another place for the packages.
 set -eu
 
 fail() { echo "$*" >&2; exit 1; }
