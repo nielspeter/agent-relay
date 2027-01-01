@@ -22,9 +22,13 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
     codex = home / ".agents/skills/relay/SKILL.md"
     claude = home / ".claude/skills/relay/SKILL.md"
 
-    def install(*flags, fail=False):
-        result = sp.run(["sh", script, *flags], env=env, capture_output=True, timeout=10)
+    hint = b"start your relay service"
+
+    def install(*flags, fail=False, bootstrap=False):
+        settings = dict(env, RELAY_BOOTSTRAP="1") if bootstrap else env
+        result = sp.run(["sh", script, *flags], env=settings, capture_output=True, timeout=10)
         assert bool(result.returncode) == fail, result
+        return result.stdout
 
     @contextmanager
     def server(exe, directory, settings, *args):
@@ -49,7 +53,9 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         r = sp.run([binary, "start", "--host", "fixture"], env=env, capture_output=True, timeout=5)
         assert r.returncode and reason in r.stderr, r.stderr
 
-    install()
+    assert hint in install()
+    assert hint not in install(bootstrap=True)
+    assert hint in install("--upgrade", bootstrap=True)
     with server(dest, state, env, "--host", "fixture"):
         assert not legacy.exists() and state.stat().st_mode & 0o777 == 0o700
     shutil.rmtree(state)

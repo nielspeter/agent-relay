@@ -39,7 +39,8 @@ Build it with Cargo instead: $repo/blob/main/docs/manual-setup.md#with-cargo"
     if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
     (cd "$work" && $sum -c "$name.tar.gz.sha256" >/dev/null) || fail "The checksum of the package is wrong."
     tar -xzf "$work/$name.tar.gz" -C "$work"
-    sh "$work/$name/scripts/install.sh" "$@"
+    # The message at the end replaces the hint of the package installer, except after an upgrade.
+    RELAY_BOOTSTRAP=1 sh "$work/$name/scripts/install.sh" "$@"
 
     # Service templates, for running Relay in the background.
     share="$HOME/.local/share/agent-relay"
