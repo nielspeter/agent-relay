@@ -1,6 +1,7 @@
 {
   "name": "@nielspeter/agent-relay",
   "description": "Peer-to-peer messaging for coding agents across machines",
+  "license": "MIT",
   "repository": "github:nielspeter/agent-relay",
   "bin": {"relay": "relay"},
   "os": ["darwin", "linux"],

@@ -3,6 +3,7 @@ name = "agent-relay"
 version = "0.3.0"
 edition = "2024"
 description = "Peer-to-peer messaging for coding agents across machines"
+license = "MIT"
 repository = "https://github.com/nielspeter/agent-relay"
 publish = false
 

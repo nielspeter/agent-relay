@@ -1,4 +1,6 @@
-# Register the session you are using
+# Claude Code and Codex
+
+How a session gets its address, how messages reach it, and how to set up MCP and the `/relay` shortcuts.
 
 Use relay 0.2.0 or newer for both the local CLI and the local daemon. Start the daemon once per host using [the service guide](services.md). You can leave both services running while you open and close agent sessions.
 
@@ -281,7 +283,7 @@ Relay reads the conversation ID, the inbox path, the kind of session and its sta
 
 **Upgrading from 0.1.4** — Replace and restart the receiving daemon. The earlier adapter wrote plain text that Claude Code could reject as invalid JSON. No new pairing is needed. Old submitted messages stay in `relay inbox` and are not replayed. For a delivery test, use a fresh message addressed to an authorized test session.
 
-Standalone Claude delivery requires a reachable [Claude Code inbox socket](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket). Claude may hold or refuse a message. The socket adapter is experimental. A successful write proves submission only. Check `relay inbox` if a prompt is missing. In a headless environment without any supported session identity, use the [manual mailbox instructions](../README.md#persistent-manual-mailboxes).
+Standalone Claude delivery requires a reachable [Claude Code inbox socket](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket). Claude may hold or refuse a message. The socket adapter is experimental. A successful write proves submission only. Check `relay inbox` if a prompt is missing. In a headless environment without any supported session identity, use the [manual mailbox instructions](messaging.md#manual-mailboxes).
 
 ## Optional agent skill
 

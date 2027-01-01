@@ -2,6 +2,7 @@ class AgentRelay < Formula
   desc "Send messages between coding agents across machines"
   homepage "https://github.com/nielspeter/agent-relay"
   version "@VERSION@"
+  license "MIT"
 
   on_macos do
     depends_on arch: :arm
@@ -22,7 +23,7 @@ class AgentRelay < Formula
 
   def install
     bin.install "relay"
-    pkgshare.install "skills", "packaging", "docs", "README.md"
+    pkgshare.install "skills", "packaging", "docs", "README.md", "LICENSE"
   end
 
   test do

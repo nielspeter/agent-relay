@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 385" width="960" height="385" role="img" aria-labelledby="t">
+<title id="t">Codex on a Linux machine asks Claude Code on a Mac to run the tests. The answer comes back into the Codex session.</title>
+<style>text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace;white-space:pre}.t{fill:#e6edf3;font-weight:600}.w{fill:#e6edf3}.y{fill:#d2a8ff}.d{fill:#8b949e;font-weight:400}.b{fill:#79c0ff;font-weight:600}.g{fill:#56d364;font-weight:600}</style>
+<rect x="10" y="20" width="440" height="345" rx="10" fill="#161b22" stroke="#30363d"/>
+<path d="M10 54h440" stroke="#30363d"/>
+<circle cx="30" cy="37" r="5" fill="#ff5f57"/>
+<circle cx="46" cy="37" r="5" fill="#febc2e"/>
+<circle cx="62" cy="37" r="5" fill="#28c840"/>
+<rect x="20" y="122" width="420" height="70" rx="6" fill="#58a6ff" fill-opacity=".13"/>
+<rect x="20" y="122" width="3" height="70" fill="#58a6ff"/>
+<rect x="20" y="244" width="420" height="70" rx="6" fill="#3fb950" fill-opacity=".13"/>
+<rect x="20" y="244" width="3" height="70" fill="#3fb950"/>
+<text x="82" y="42" class="t">backend@linux<tspan class="d">  Codex</tspan></text>
+<text x="30" y="84" class="y">&gt; Ask reviewer to run the tests on macOS,</text>
+<text x="30" y="104" class="y">  and update the docs while you wait.</text>
+<text x="30" y="140" class="b">ask → reviewer@macbook</text>
+<text x="30" y="162" class="w">Please run the tests on macOS.</text>
+<text x="30" y="182" class="w">What fails?</text>
+<text x="30" y="222" class="d">Updating the docs...</text>
+<text x="30" y="262" class="g">answer ← reviewer@macbook</text>
+<text x="30" y="284" class="w">41 of 42 pass. restart_test fails:</text>
+<text x="30" y="304" class="w">the socket path is too long on macOS.</text>
+<text x="30" y="346" class="d">Shortening the socket path...</text>
+<rect x="510" y="20" width="440" height="345" rx="10" fill="#161b22" stroke="#30363d"/>
+<path d="M510 54h440" stroke="#30363d"/>
+<circle cx="530" cy="37" r="5" fill="#ff5f57"/>
+<circle cx="546" cy="37" r="5" fill="#febc2e"/>
+<circle cx="562" cy="37" r="5" fill="#28c840"/>
+<rect x="520" y="122" width="420" height="70" rx="6" fill="#58a6ff" fill-opacity=".13"/>
+<rect x="520" y="122" width="3" height="70" fill="#58a6ff"/>
+<rect x="520" y="244" width="420" height="70" rx="6" fill="#3fb950" fill-opacity=".13"/>
+<rect x="520" y="244" width="3" height="70" fill="#3fb950"/>
+<text x="582" y="42" class="t">reviewer@macbook<tspan class="d">  Claude Code</tspan></text>
+<text x="530" y="140" class="b">question ← backend@linux</text>
+<text x="530" y="162" class="w">Please run the tests on macOS.</text>
+<text x="530" y="182" class="w">What fails?</text>
+<text x="530" y="222" class="d">Running the tests...</text>
+<text x="530" y="262" class="g">reply → backend@linux</text>
+<text x="530" y="284" class="w">41 of 42 pass. restart_test fails:</text>
+<text x="530" y="304" class="w">the socket path is too long on macOS.</text>
+<path d="M440 157h68" stroke="#58a6ff" stroke-width="2.5"/>
+<path d="M518 157l-11 -6v12z" fill="#58a6ff"/>
+<path d="M520 279h-68" stroke="#3fb950" stroke-width="2.5"/>
+<path d="M442 279l11 -6v12z" fill="#3fb950"/>
+</svg>
