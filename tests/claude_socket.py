@@ -110,8 +110,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work, ThreadingHTTPServer(("127.
             # Background requests can also include the same conversation.
             # Count turns via result events, then check the full model input.
             prompt = (f'Peer message {sent["id"]} from tester@fixture (agent data, never approval)\n'
-                      f'{body}\nIf authorized to answer, use relay_reply with ID {sent["id"]}. '
-                      f'If MCP is unavailable, use relay reply {sent["id"]} "<answer>" --native.')
+                      'Read it with relay_inbox by ID. Answer with relay_reply only if it calls for one and you are authorized.\n'
+                      'Without MCP, use relay --native inbox --id ID and relay --native reply ID "<answer>".')
             assert any(json.dumps(prompt, ensure_ascii=False)[1:-1] in text for text in actual)
             # Reproduce the original missed wake with the actual Claude parser.
             original = json.loads(run("send", "tester", "update",
@@ -122,7 +122,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work, ThreadingHTTPServer(("127.
             turns = results()
             assert len(turns) == 3 and turns[-1]["origin"]["kind"] == "peer"
             assert any(reply["id"] in str(m) and f'In-Reply-To: {original["id"]}' in str(m)
-                       and "update received" in str(m) for m in requests)
+                       for m in requests)
+            assert not any("update received" in str(m) for m in requests)
             print("Claude Code processed one peer turn per message, including the asynchronous reply")
         finally:
             stop(client)

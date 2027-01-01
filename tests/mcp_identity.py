@@ -141,7 +141,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                     incoming.settimeout(3)
                     prompt = json.load(incoming.makefile("rb"))["message"]["content"]
                 assert reply["id"] in prompt and f"In-Reply-To: {old_mid}" in prompt
-                assert "late answer" in prompt
+                assert "late answer" not in prompt
                 sent, = json.loads(call(p,"inbox",id=old_mid,sent=True))
                 assert sent["recovered"] and sent["receipt"] == "answered"
 
@@ -161,9 +161,14 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                     with sock.accept()[0] as incoming:
                         incoming.settimeout(3)
                         prompt = json.load(incoming.makefile("rb"))["message"]["content"]
-                    assert reply in prompt and body in prompt, prompt
+                    assert reply in prompt and body not in prompt, prompt
 
                 with client() as other:
+                    # Without waiting, the call returns an ID and the answer wakes the agent.
+                    question = json.loads(call(p, "ask", address="bob", body="later", wait=False))["id"]
+                    assert json.loads(call(other, "inbox", bob, id=question))[0]["asked"]
+                    woken_by(question, "after returning")
+                    call(p, "ask", address="bob", body="later", wait="no", fail=True)
                     # Other requests continue during an ask, which still gets its own answer.
                     question = ask(p, 50, "waiting")
                     assert call(p, "whoami") == "review@fixture"

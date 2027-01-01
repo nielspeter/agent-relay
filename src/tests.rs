@@ -145,6 +145,7 @@ async fn ask(s: &Shared, token: &str, address: &str) -> Value {
             address: address.into(),
             body: "Is this bidirectional?".into(),
             timeout: "6s".into(),
+            no_wait: false,
         },
     )
     .await
@@ -253,6 +254,7 @@ async fn directory_reconnect_revocation_and_late_reply() {
                     address: "bob@b".into(),
                     body: "test".into(),
                     timeout: "1s".into(),
+                    no_wait: false,
                 },
             )
             .await;
@@ -535,6 +537,7 @@ async fn a_retired_ask_cannot_consume_the_replacements_answer() {
             address: "bob".into(),
             body: "before restart".into(),
             timeout: "5s".into(),
+            no_wait: false,
         },
     );
     tokio::pin!(request);

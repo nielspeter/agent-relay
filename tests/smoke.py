@@ -182,7 +182,7 @@ exec "$TEST_BINARY" peer --stdio
                 incoming.settimeout(3)
                 prompt = json.load(incoming.makefile("rb"))["message"]["content"]
             assert f"Peer reply {rid} from bob@linux" in prompt
-            assert f"In-Reply-To: {mid}" in prompt and "thanks" in prompt
+            assert f"In-Reply-To: {mid}" in prompt and "thanks" not in prompt
             until(lambda: receipt(rid) == "submitted")
             run(claude, "unregister", "reviewer")
         stop(remote)

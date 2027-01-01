@@ -61,7 +61,15 @@ pub fn notice(m: &Message, native: bool) -> Result<String> {
     } else {
         (
             String::new(),
-            crate::delivery::reply_instruction(&m.id, native),
+            format!(
+                "{}{}",
+                if m.asked {
+                    "An answer is expected. "
+                } else {
+                    ""
+                },
+                crate::delivery::reply_instruction(&m.id, native)
+            ),
         )
     };
     Ok(format!(

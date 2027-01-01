@@ -118,6 +118,10 @@ Automatic detection
         body: String,
         #[arg(long, default_value = "2m")]
         timeout: String,
+        /// Return the message ID at once. The answer wakes your agent.
+        #[arg(long, conflicts_with = "timeout")]
+        #[serde(default)]
+        no_wait: bool,
     },
     /// Answer a send or ask once by ID. Relay returns it to the waiting call or wakes the sender.
     Reply { id: String, body: String },
@@ -489,13 +493,17 @@ async fn dispatch(
                 .collect::<Vec<_>>();
             Ok(json!(msgs))
         }
-        Send { address, body } => submit(s, &caller(s, &who).await?, &address, body, None),
+        Send { address, body } => submit(s, &caller(s, &who).await?, &address, body, false, None),
         Ask {
             address,
             body,
             timeout,
+            no_wait,
         } => {
             let agent = caller(s, &who).await?;
+            if no_wait {
+                return submit(s, &agent, &address, body, true, None);
+            }
             let limit = duration(&timeout)?;
             let full = s.borrow().qualify(&address)?;
             let question = s.borrow_mut().send(&agent, &full, body, true, None)?;
@@ -521,7 +529,7 @@ async fn dispatch(
                 ensure!(matches.next().is_none(), "ambiguous message ID");
                 old.clone()
             };
-            submit(s, &agent, &old.message.from, body, Some(&old))
+            submit(s, &agent, &old.message.from, body, false, Some(&old))
         }
     }
 }
@@ -531,12 +539,13 @@ fn submit(
     a: &Agent,
     address: &str,
     body: String,
+    asked: bool,
     reply: Option<&Mail>,
 ) -> Result<Value> {
     let mut c = s.borrow_mut();
     let full = c.qualify(address)?;
     let dest = c.resolve(&full)?;
-    let m = c.send(a, &full, body, false, reply)?;
+    let m = c.send(a, &full, body, asked, reply)?;
     let status = c.disk.mail.last().unwrap().status;
     let mut result = json!({"id":m.id,"status":status});
     if dest.inbox_only() {
