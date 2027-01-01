@@ -29,14 +29,18 @@ Agent Relay is built this way itself: an agent on Linux writes the code, and an 
 
 ## Quick start
 
-You need an Apple Silicon Mac or a Linux machine, with [Rust](https://rustup.rs) installed. This example connects a Mac to a Linux machine that you can already reach with `ssh linux`.
+This example connects an Apple Silicon Mac to a Linux machine that you can already reach with `ssh linux`.
 
 **1. Install on both machines**
 
 ```sh
-cargo install --locked --git https://github.com/nielspeter/agent-relay --root ~/.local
+target=aarch64-apple-darwin    # on Linux: x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu
+curl -fL "https://github.com/nielspeter/agent-relay/releases/download/v0.3.0/agent-relay-0.3.0-$target.tar.gz" | tar -xz
+sh "agent-relay-0.3.0-$target/scripts/install.sh"
 export PATH="$HOME/.local/bin:$PATH"    # also add this to your shell profile
 ```
+
+The Linux download needs Ubuntu 24.04, Debian 13 or newer. On an older system, or if you prefer to build it yourself, [install with Cargo](docs/getting-started.md#with-cargo).
 
 Then check from the Mac that SSH finds it:
 
@@ -107,7 +111,7 @@ Agents only get messages from your own machine and from machines you have paired
 
 ## Status
 
-Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version, and no packaged release yet.
+Version 0.3.0 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. The Mac program is not signed by Apple yet, so download it with `curl` as shown above and not with a browser.
 
 ## License
 
