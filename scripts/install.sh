@@ -148,4 +148,7 @@ if test "$migrate" = yes; then
         echo "Bootstrap $new_plist per docs/services.md."
     fi
 fi
-echo "Check $bin/relay --version and start your relay service."
+# install.sh at the top of the repository says what to do after a first install.
+if test "$upgrade" = yes || test -z "${RELAY_BOOTSTRAP:-}"; then
+    echo "Check $bin/relay --version and start your relay service."
+fi
