@@ -7,7 +7,10 @@ use crate::{
 use serde_json::json;
 use std::process::Stdio;
 use tempfile::tempdir;
-use tokio::time::{sleep, timeout};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    time::{sleep, timeout},
+};
 
 fn node(dir: &Path, host: &str) -> Shared {
     Core::open(&dir.join(host), Some(host.to_string())).unwrap()
@@ -1521,6 +1524,49 @@ async fn daemon_retries_expiry_after_a_database_error() -> Result<()> {
         result = local.run_until(start(&dir, None, false, 0)) => panic!("daemon exited: {result:?}"),
         result = check => result,
     }
+}
+
+#[tokio::test]
+async fn daemon_survives_running_out_of_open_files() -> Result<()> {
+    // The limit applies to a whole process, so the daemon runs in a child.
+    if let Some(dir) = std::env::var_os("RELAY_TEST_START_DIR") {
+        let daemon = start(Path::new(&dir), Some("home".into()), false, 0);
+        return LocalSet::new().run_until(daemon).await;
+    }
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let dir = tmp.path().join("relay");
+    let mut daemon = tokio::process::Command::new("sh")
+        .args(["-c", "ulimit -n 40 && exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe()?)
+        .args(["--exact", "--nocapture"])
+        .arg("tests::daemon_survives_running_out_of_open_files")
+        .env("RELAY_TEST_START_DIR", &dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut log = BufReader::new(daemon.stderr.take().unwrap()).lines();
+    let check = async {
+        let ready = log.next_line().await?.context("daemon did not start")?;
+        ensure!(ready.contains("ready at"), "{ready}");
+        let mut clients = Vec::new();
+        for _ in 0..40 {
+            clients.push(UnixStream::connect(dir.join("api.sock")).await?);
+        }
+        // Connect peers only while no files are left, or one could take the last.
+        loop {
+            let line = log.next_line().await?.context("daemon exited")?;
+            if line.contains("connection on api.sock") {
+                clients.push(UnixStream::connect(dir.join("peer.sock")).await?);
+            } else if line.contains("connection on peer.sock") {
+                break;
+            }
+        }
+        drop(clients);
+        api::request_as(&dir, Caller::default(), Action::Peers).await
+    };
+    timeout(Duration::from_secs(15), check).await??;
+    Ok(())
 }
 
 #[tokio::test]
