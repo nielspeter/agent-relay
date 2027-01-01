@@ -1482,6 +1482,47 @@ async fn local_history_checks_sides_and_historical_addresses_even_when_offline()
     assert_eq!(call(&s, &token, query(json!({}))).await.unwrap(), json!([]));
 }
 
+#[tokio::test(start_paused = true)]
+async fn daemon_retries_expiry_after_a_database_error() -> Result<()> {
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let dir = tmp.path().join("relay");
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let s = Core::open(&dir.join("relay.sqlite"), Some("home".into()))?;
+    let alice = reg(&s, "alice").await;
+    reg(&s, "bob").await;
+    let send = Action::Send {
+        address: "bob".into(),
+        body: "old".into(),
+    };
+    call(&s, &alice, send).await?;
+    let store = s.borrow().disk.mail.store.clone();
+    let check = async {
+        // Let startup and the interval's immediate first tick finish.
+        sleep(Duration::from_secs(1)).await;
+        change(&s, 0, |m| m.message.created -= core::RETENTION);
+        store.run(
+            "CREATE TRIGGER block_expiry BEFORE DELETE ON messages
+             BEGIN SELECT RAISE(ABORT, 'expiry blocked'); END",
+            &[],
+        )?;
+        sleep(Duration::from_secs(30)).await;
+        assert_eq!(mail(&s).len(), 1);
+        let who = api::request_as(&dir, caller(&alice), Action::Whoami);
+        assert_eq!(timeout(Duration::from_secs(5), who).await??, "alice@home");
+
+        store.run("DROP TRIGGER block_expiry", &[])?;
+        sleep(Duration::from_secs(30)).await;
+        assert!(mail(&s).is_empty());
+        Ok(())
+    };
+    let local = LocalSet::new();
+    tokio::select! {
+        biased;
+        result = local.run_until(start(&dir, None, false, 0)) => panic!("daemon exited: {result:?}"),
+        result = check => result,
+    }
+}
+
 #[tokio::test]
 async fn every_change_removes_old_messages_and_writes_only_what_differs() {
     let dir = tempdir().unwrap();

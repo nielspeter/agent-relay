@@ -172,7 +172,14 @@ async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> 
         tokio::select! {
             _=tokio::signal::ctrl_c()=>break,
             _=term.recv()=>break,
-            _=expiry.tick()=>s.borrow_mut().edit(|_|Ok(()))?,
+            _=expiry.tick()=>{
+                if let Err(e) = s.borrow_mut().edit(|_| Ok(())) {
+                    eprintln!(
+                        "Could not remove expired messages. Relay will retry in {} seconds. {e}",
+                        expiry.period().as_secs()
+                    );
+                }
+            }
             result=api.accept()=>{
                 let (conn,_)=result?;
                 let s=s.clone();
