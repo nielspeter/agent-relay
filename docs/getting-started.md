@@ -88,6 +88,8 @@ relay history --with reviewer --since 1d         # look back
 
 ## 4. Connect another machine
 
+You only need this if your agents run on more than one computer. Connect as many machines as you like. Relay does not pass messages on through a third machine, so connect each pair that should talk to each other.
+
 You need to be able to reach the other machine with SSH, without typing a password. Tell an agent that already uses Relay:
 
 > Connect Agent Relay to my other machine. I can reach it with `ssh linux`. Follow https://github.com/nielspeter/agent-relay/blob/main/docs/agent-setup.md

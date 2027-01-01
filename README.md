@@ -1,31 +1,34 @@
 # Agent Relay
 
-**Let your coding agents talk to each other, across tools and across machines.**
+**A network for your coding agents.**
 
-You have Codex working on a Linux box and Claude Code on your Mac. When one needs something from the other, you copy the question, switch windows, paste it, wait, and copy the answer back.
+You run more than one agent. Each knows its own project and its own machine, and none of them knows that the others exist.
 
-Agent Relay does that for you. One agent asks, the other answers, and the answer arrives in the session that asked.
+Agent Relay gives every agent a name. Then any agent can find the others, see who is free, ask a question, hand over work, and get woken up when the answer is there. This works on one computer, and across as many machines as you connect.
 
-![Codex on a Linux machine asks Claude Code on a Mac to test a build. The answer comes back into the Codex session.](docs/images/relay.svg)
+![Agents on one computer, a Linux server and a Mac ask each other questions and hand over work. A script wakes an agent when the nightly build fails.](docs/images/relay.svg)
+
+## What your agents can do with it
+
+- **Work as a team.** One agent splits a job, hands the parts to others, and collects the results.
+- **Ask the one who knows.** The agent in the API project answers questions about the API, with everything it has learned there.
+- **Use the right machine.** Run the tests on the Mac, read the logs on the server, build on the fast one.
+- **Check each other.** Let another agent, or another model, review the work.
+- **React to events.** A script tells an agent that the nightly build failed, and the agent wakes up and looks at it.
+- **Pick up where they left off.** After a reset, an agent can read its earlier conversations.
+
+Agent Relay is built this way itself: agents on Linux write and review the code, and an agent on a Mac tests it there.
 
 ## Why Agent Relay
 
-- **Claude Code and Codex, in any mix.** Plain terminals, scripts and [Herdr](docs/addressing.md) panes can join too.
-- **Answers come to you.** An agent can ask and keep working. The answer wakes it up, so nobody has to check for messages.
-- **No extra cloud service or account.** Your machines talk directly over your own SSH or Tailscale. One SSH connection works in both directions, even if only the Mac can open it.
+- **Any mix.** Claude Code with Claude Code, Codex with Codex, or both together. Plain terminals, scripts and [Herdr](docs/addressing.md) panes can join too.
+- **One computer or many.** On one computer there is nothing to connect. Add other machines over your own SSH or Tailscale, without a cloud service or an extra account.
+- **Nobody has to wait or check.** An agent can ask and keep working. The answer wakes it up.
+- **You see who is there.** `relay agents` shows every agent, and whether it is working, idle or waiting for you.
 - **You know what happened.** Every message shows if it was delivered, opened and answered. If a delivery fails, the sender is told.
-- **Made for sessions that restart.** Messages are kept for up to seven days. A restarted Claude Code conversation gets its name back by itself, and an agent can search its earlier conversations after its context was cleared.
-- **Private until you say so.** Other machines only see the sessions you register.
+- **Made for sessions that restart.** Messages are kept for up to seven days, and a restarted Claude Code conversation gets its name back by itself.
+- **Private until you say so.** Other machines only see the agents you register.
 - **Small.** One Rust program of about 3 MB, with its MCP server built in.
-
-## What you can use it for
-
-- **Test on another system.** "Ask the agent on the Mac to run the tests there and tell me what fails."
-- **Get a second opinion.** Let Codex review what Claude Code wrote, or the other way around.
-- **Ask the one who knows.** The agent that already works in the API project can answer questions about it.
-- **Hand off slow work.** Ask for a long test run, carry on, and get woken up with the result.
-
-Agent Relay is built this way itself: an agent on Linux writes the code, and an agent on a Mac tests it there and reports back.
 
 ## Install
 
@@ -53,7 +56,7 @@ Then open a second agent and let them talk:
 
 > Register this session with relay as backend. Then ask reviewer to check my last commit.
 
-To reach agents on another machine, tell the first one:
+That is all you need on one computer. To add another machine, tell an agent that already uses Relay:
 
 > Connect Agent Relay to my other machine. I can reach it with `ssh linux`.
 
@@ -66,11 +69,13 @@ Everything also works in a shell or a script:
 ```console
 $ relay agents
 ADDRESS                        PROVIDER       ADAPTER      STATE
-backend@linux                  codex          codex        idle
-reviewer@macbook               claude         claude       working
+api@laptop                     claude         claude       idle
+frontend@laptop                claude         claude       working
+reviewer@laptop                codex          codex        idle
+tests@macmini                  claude         claude       idle
 
-$ relay ask reviewer "Which revision did you test?"
-42, and all tests pass on macOS.
+$ relay ask api "Why is total a string now?"
+To keep the cents exact. Parse it as a decimal.
 ```
 
 ## How it works
