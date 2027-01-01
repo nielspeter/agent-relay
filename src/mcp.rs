@@ -2,14 +2,14 @@
 use crate::{
     api::{self, Action, Caller},
     history::Filters,
-    link::{MAX_FRAME, read, write},
+    link::{MAX_FRAME, write},
     session::Session,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{path::Path, rc::Rc};
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, BufReader},
     sync::{Mutex, oneshot},
     task::spawn_local,
 };
@@ -408,6 +408,33 @@ async fn respond<W: AsyncWrite + Unpin>(w: &Mutex<W>, response: &Value) -> Resul
     write(&mut *w.lock().await, response, 32 * 1024 * 1024).await
 }
 
+// Reads one line as JSON. None means it was not valid, or was too long. The
+// rest of a long line is skipped, so that no part of it is read as a request.
+async fn line<R: AsyncBufRead + Unpin>(r: &mut R) -> Result<Option<Value>> {
+    let mut line = Vec::new();
+    (&mut *r)
+        .take(MAX_FRAME as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .await?;
+    if line.len() <= MAX_FRAME {
+        let whole = line.last() == Some(&b'\n');
+        return Ok(serde_json::from_slice(&line).ok().filter(|_| whole));
+    }
+    while line.last() != Some(&b'\n') {
+        let buf = r.fill_buf().await?;
+        if buf.is_empty() {
+            break;
+        }
+        let n = buf
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(buf.len(), |i| i + 1);
+        line = buf[n - 1..n].to_vec();
+        r.consume(n);
+    }
+    Ok(None)
+}
+
 pub async fn run(dir: &Path) -> Result<()> {
     serve(dir, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
 }
@@ -422,15 +449,12 @@ where
     let w = Rc::new(Mutex::new(w));
     let mut asks: Vec<(Value, oneshot::Sender<()>)> = vec![];
     while !r.fill_buf().await?.is_empty() {
-        let req: Value = match read(&mut r, MAX_FRAME).await {
-            Ok(req) => req,
-            Err(e) if e.is::<std::io::Error>() => return Err(e),
-            // One bad line must not end the server: say so and keep reading.
-            Err(_) => {
-                let error = json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}});
-                respond(&w, &error).await?;
-                continue;
-            }
+        // One bad line must not end the server: say so and keep reading.
+        let Some(req) = line(&mut r).await? else {
+            let error =
+                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}});
+            respond(&w, &error).await?;
+            continue;
         };
         asks.retain(|(_, stop)| !stop.is_closed());
         let Some(id) = req.get("id") else {
