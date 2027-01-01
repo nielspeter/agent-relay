@@ -100,6 +100,44 @@ async fn wait_for(mut f: impl FnMut() -> bool) {
     .await
     .unwrap()
 }
+// Publish a live agent without running its adapter, so messages stay queued.
+fn live(s: &Shared, name: &str, resume: bool) -> Agent {
+    let agent = Agent {
+        name: name.into(),
+        session: core::id(),
+        provider: "claude".into(),
+        adapter: "claude".into(),
+        state: "available".into(),
+    };
+    let reg = Registration {
+        binding: agent.session.clone(),
+        agent: agent.clone(),
+    };
+    s.borrow_mut()
+        .edit(|d| {
+            d.identities.bind(&agent, resume, None)?;
+            d.regs.insert(name.into(), reg);
+            Ok(())
+        })
+        .unwrap();
+    agent
+}
+async fn end(s: &Shared, name: &str) {
+    call(s, "", Action::Unregister { name: name.into() })
+        .await
+        .unwrap();
+}
+fn statuses(s: &Shared) -> Vec<Status> {
+    s.borrow().disk.mail.iter().map(|m| m.status).collect()
+}
+fn set(s: &Shared, i: usize, status: Status) {
+    s.borrow_mut()
+        .edit(|d| {
+            d.mail[i].status = status;
+            Ok(())
+        })
+        .unwrap()
+}
 async fn answer(s: &Shared, token: &str, body: &str) {
     wait_for(|| {
         s.borrow()
@@ -594,29 +632,7 @@ async fn an_undelivered_reply_does_not_use_up_the_question() {
     let dir = tempdir().unwrap();
     let s = node(dir.path(), "home");
     let bob = reg(&s, "bob").await;
-    // Publish a live agent without an adapter, so replies stay queued.
-    let publish = |resume| {
-        let agent = Agent {
-            name: "alice".into(),
-            session: core::id(),
-            provider: "claude".into(),
-            adapter: "claude".into(),
-            state: "available".into(),
-        };
-        let reg = Registration {
-            binding: agent.session.clone(),
-            agent: agent.clone(),
-        };
-        s.borrow_mut()
-            .edit(|d| {
-                d.identities.bind(&agent, resume, None)?;
-                d.regs.insert("alice".into(), reg);
-                Ok(())
-            })
-            .unwrap();
-        agent
-    };
-    let alice = publish(false);
+    let alice = live(&s, "alice", false);
     let question = s
         .borrow_mut()
         .send(&alice, "bob@home", "question".into(), false, None)
@@ -626,17 +642,9 @@ async fn an_undelivered_reply_does_not_use_up_the_question() {
         body: body.into(),
     };
     call(&s, &bob, reply("lost")).await.unwrap();
-    call(
-        &s,
-        "",
-        Action::Unregister {
-            name: "alice".into(),
-        },
-    )
-    .await
-    .unwrap();
+    end(&s, "alice").await;
     assert_eq!(s.borrow().disk.mail[1].status, Status::Rejected);
-    publish(true);
+    live(&s, "alice", true);
     let receipt = || {
         let c = s.borrow();
         c.disk.receipt(&c.disk.mail[0])
@@ -912,12 +920,186 @@ async fn queued_message_expires_and_unsent_outbox_recovers() {
             wait_for(|| b.borrow().links.is_empty()).await;
             drop(a);
             let a = node(tmp.path(), "a");
-            assert_eq!(a.borrow().disk.mail[0].status, Status::Expired);
             connect(&a, &b);
             wait_for(|| a.borrow().disk.mail[1].status == Status::Submitted).await;
+            // The peer gets time to report an expiry. Without one it stays unknown.
+            assert_eq!(a.borrow().disk.mail[0].status, Status::Pending);
+            a.borrow_mut()
+                .edit(|d| {
+                    d.mail[0].message.created -= core::RECEIPT_GRACE;
+                    d.expire();
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(a.borrow().disk.mail[0].status, Status::Uncertain);
             assert_eq!(b.borrow().disk.mail.len(), 1);
             assert_eq!(b.borrow().disk.mail[0].message.body, "recover");
             assert_eq!(call(&a, &token, Action::Whoami).await.unwrap(), "sender@a");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn the_receiving_host_settles_messages_after_their_sender_ends() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            trust(&b, "a", invite(&a, "b").await).await;
+            let alice = live(&a, "alice", false);
+            let bob = live(&b, "bob", false);
+            connect(&a, &b);
+            wait_for(|| a.borrow().resolve("bob@b").is_ok()).await;
+            let sent = a
+                .borrow_mut()
+                .send(&alice, "bob@b", "work".into(), true, None)
+                .unwrap();
+            wait_for(|| statuses(&a) == [Status::Queued]).await;
+            end(&a, "alice").await;
+            assert_eq!(statuses(&a), [Status::Queued]);
+            // Bob still gets it, and the resumed sender still gets the answer.
+            let reg = b.borrow().disk.regs["bob"].clone();
+            let notice = delivery::next(&b, &reg).unwrap();
+            delivery::submit(&b, &reg, notice, async { Ok(()) })
+                .await
+                .unwrap();
+            wait_for(|| statuses(&a) == [Status::Submitted]).await;
+            live(&a, "alice", true);
+            wait_for(|| {
+                let c = b.borrow();
+                let routes = c.links["a"].routes.as_ref();
+                routes.is_some_and(|r| r.sent.contains_key(&sent.id))
+            })
+            .await;
+            let question = b.borrow().disk.mail[0].clone();
+            b.borrow_mut()
+                .send(&bob, "alice@a", "done".into(), false, Some(&question))
+                .unwrap();
+            wait_for(|| a.borrow().disk.answer(&sent).is_some()).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn an_unconfirmed_message_is_settled_on_reconnect() {
+    LocalSet::new()
+        .run_until(async {
+            use Status::*;
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            trust(&b, "a", invite(&a, "b").await).await;
+            reg(&b, "bob").await;
+            let online = async || {
+                wait_for(|| b.borrow().links.is_empty()).await;
+                connect(&a, &b);
+                wait_for(|| a.borrow().resolve("bob@b").is_ok()).await;
+            };
+            let send = |from: &Agent, body: &str| {
+                a.borrow_mut()
+                    .send(from, "bob@b", body.into(), false, None)
+                    .unwrap();
+            };
+            let alice = live(&a, "alice", false);
+            online().await;
+            send(&alice, "arrived, receipt lost");
+            send(&alice, "arrived, guessed wrong");
+            wait_for(|| statuses(&a) == [Submitted, Submitted]).await;
+            send(&alice, "never sent");
+            a.borrow_mut().links.clear();
+            set(&a, 0, Pending);
+            set(&a, 1, Uncertain);
+            end(&a, "alice").await;
+            assert_eq!(statuses(&a), [Pending, Uncertain, Pending]);
+            online().await;
+            wait_for(|| statuses(&a) == [Submitted, Submitted, Rejected]).await;
+            assert_eq!(b.borrow().disk.mail.len(), 2);
+
+            // The same holds when the recipient was replaced meanwhile.
+            let alice = live(&a, "alice", false);
+            send(&alice, "for the old bob");
+            a.borrow_mut().links.clear();
+            set(&a, 0, Pending);
+            end(&b, "bob").await;
+            reg(&b, "bob").await;
+            online().await;
+            wait_for(|| statuses(&a) == [Submitted, Submitted, Rejected, Rejected]).await;
+
+            // A sender that is still being verified after a restart has not ended.
+            send(&alice, "later");
+            a.borrow_mut().links.clear();
+            let state = |state: &str| {
+                a.borrow_mut()
+                    .edit(|d| {
+                        d.regs.get_mut("alice").unwrap().agent.state = state.into();
+                        Ok(())
+                    })
+                    .unwrap()
+            };
+            state("unavailable");
+            online().await;
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(statuses(&a)[4], Pending);
+            state("available");
+            wait_for(|| statuses(&a)[4] == Submitted).await;
+            assert_eq!(b.borrow().disk.mail.len(), 3);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_lost_reply_can_be_sent_again_after_resuming() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            trust(&b, "a", invite(&a, "b").await).await;
+            reg(&a, "alice").await;
+            let bob = live(&b, "bob", false);
+            connect(&a, &b);
+            wait_for(|| b.borrow().resolve("alice@a").is_ok()).await;
+            let asked = b
+                .borrow_mut()
+                .send(&bob, "alice@a", "question".into(), true, None)
+                .unwrap();
+            wait_for(|| statuses(&b) == [Status::Submitted]).await;
+            let question = a.borrow().disk.mail[0].clone();
+            let reply = |body: &str| {
+                let alice = a.borrow().resolve("alice@a").unwrap();
+                a.borrow_mut()
+                    .send(&alice, "bob@b", body.into(), false, Some(&question))
+            };
+            reply("lost").unwrap();
+            a.borrow_mut().links.clear();
+            end(&a, "alice").await;
+            wait_for(|| b.borrow().links.is_empty()).await;
+            connect(&a, &b);
+            wait_for(|| statuses(&a)[1] == Status::Rejected).await;
+            live(&a, "alice", true);
+            wait_for(|| {
+                let c = b.borrow();
+                let routes = c.links["a"].routes.as_ref();
+                routes.is_some_and(|r| r.received.contains_key(&asked.id))
+            })
+            .await;
+            reply("again").unwrap();
+            wait_for(|| b.borrow().disk.answer(&asked).is_some()).await;
+            assert_eq!(b.borrow().disk.answer(&asked).unwrap().body, "again");
+
+            // Revoking settles what is waiting here but cannot recall what was sent.
+            // An answer that was never confirmed leaves the question open.
+            wait_for(|| statuses(&a)[2] == Status::Queued).await;
+            set(&a, 0, Status::Queued);
+            call(&a, "", Action::Revoke { host: "b".into() })
+                .await
+                .unwrap();
+            assert_eq!(
+                statuses(&a),
+                [Status::Rejected, Status::Rejected, Status::Uncertain]
+            );
+            assert!(a.borrow().disk.answer(&question.message).is_none());
         })
         .await;
 }
