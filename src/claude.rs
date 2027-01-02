@@ -33,6 +33,9 @@ impl Running {
             _ => "available",
         }
     }
+    pub fn background(&self) -> bool {
+        self.status == "shell"
+    }
 }
 
 fn directory() -> Option<PathBuf> {

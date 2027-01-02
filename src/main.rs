@@ -12,6 +12,7 @@ mod mcp;
 mod network;
 mod session;
 mod store;
+mod watch;
 use anyhow::{Context, Result, ensure};
 use api::Action;
 use clap::{Parser, Subcommand};

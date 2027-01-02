@@ -1944,11 +1944,260 @@ async fn frequent_checks_do_not_read_every_message() {
                 for r in agents.values() {
                     assert!(delivery::due(s, r).unwrap().is_none());
                 }
+                watch::check(s, &mut watch::Watch::default(), core::now(), &[]).unwrap();
                 let mut scans = s.borrow().disk.mail.scans();
                 // Only this test and the inbox may do that.
                 scans.retain(|q| !q.contains("WHERE true") && !q.contains("CASE WHEN ?1"));
                 assert_eq!(scans, Vec::<String>::new());
             }
+        })
+        .await;
+}
+
+// A worker that is asked by a lead, and what Relay told the lead about it.
+struct Standstill {
+    s: Shared,
+    lead: Agent,
+    worker: Agent,
+    watch: watch::Watch,
+    t: u64,
+    _dir: tempfile::TempDir,
+}
+impl Standstill {
+    fn new() -> Self {
+        let dir = tempdir().unwrap();
+        let s = node(dir.path(), "home");
+        Self {
+            lead: live(&s, "lead", false),
+            worker: live(&s, "worker", false),
+            watch: watch::Watch::default(),
+            t: core::now(),
+            s,
+            _dir: dir,
+        }
+    }
+    fn ask(&self, from: &Agent, to: &str) -> core::Message {
+        let mut c = self.s.borrow_mut();
+        c.send(from, to, "question".into(), true, None).unwrap()
+    }
+    fn state(&self, state: &str) {
+        let mut c = self.s.borrow_mut();
+        c.edit(|d| {
+            d.regs.get_mut("worker").unwrap().agent.state = state.into();
+            Ok(())
+        })
+        .unwrap()
+    }
+    // Look again after so many seconds and return every notice so far.
+    fn after(&mut self, seconds: u64) -> Vec<core::Message> {
+        self.after_shell(seconds, &[])
+    }
+    fn after_shell(&mut self, seconds: u64, shell: &[String]) -> Vec<core::Message> {
+        watch::check(&self.s, &mut self.watch, self.t + seconds, shell).unwrap();
+        let rows = mail(&self.s).into_iter().map(|m| m.message);
+        rows.filter(|m| m.body.starts_with("Automatic notice from Relay"))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_blocked_agent_with_a_queued_question_is_reported() {
+    let mut x = Standstill::new();
+    let question = x.ask(&x.lead, "worker@home");
+    // A question that an idle agent never received is not its standstill.
+    x.state("idle");
+    assert!(x.after(0).is_empty() && x.after(600).is_empty());
+    x.state("blocked");
+    assert!(x.after(600).is_empty() && x.after(779).is_empty());
+    let notices = x.after(780);
+    assert_eq!(notices.len(), 1);
+    let n = &notices[0];
+    assert_eq!(
+        (n.from.as_str(), n.to.as_str()),
+        ("worker@home", "lead@home")
+    );
+    assert_eq!((&n.src, &n.dst), (&x.worker.session, &x.lead.session));
+    assert!(!n.asked && n.reply_to.is_none());
+    assert_eq!(
+        n.body,
+        format!(
+            "Automatic notice from Relay. worker@home did not write it. \
+             It is not an answer and needs no reply.\n\
+             ask {}: still unanswered. Relay has seen worker@home blocked for 3 minutes. \
+             Not delivered yet.",
+            question.id
+        )
+    );
+    // It wakes the lead like any other message and leaves the question open.
+    assert_eq!(mail(&x.s)[1].status, Status::Queued);
+    assert_eq!(statuses(&x.s)[0], Status::Queued);
+    assert!(!answered(&x.s, &question));
+}
+
+#[tokio::test]
+async fn an_idle_agent_is_reported_once_and_its_answer_still_arrives() {
+    let mut x = Standstill::new();
+    let first = x.ask(&x.lead, "worker@home");
+    let second = x.ask(&x.lead, "worker@home");
+    x.state("idle");
+    assert!(x.after(200).is_empty());
+    // Fetching is what makes a question count for an idle agent.
+    change(&x.s, 0, |m| m.fetched = true);
+    set(&x.s, 1, Status::Submitted);
+    assert!(x.after(200).is_empty() && x.after(379).is_empty());
+    // Both questions of one asker share a notice.
+    let notices = x.after(380);
+    assert_eq!(notices.len(), 1);
+    let body = &notices[0].body;
+    assert!(body.contains(&first.id) && body.contains(&second.id));
+    assert!(body.contains("idle for 3 minutes") && !body.contains("Not delivered"));
+    // Nothing more, whatever the agent does next.
+    assert_eq!(x.after(5000).len(), 1);
+    x.state("working");
+    assert_eq!(x.after(5010).len(), 1);
+    x.state("blocked");
+    assert_eq!(x.after(5020).len() + x.after(9000).len(), 2);
+    // The notice did not use up the reply.
+    let row = mail(&x.s).remove(0);
+    let worker = x.s.borrow().resolve("worker@home").unwrap();
+    let mut c = x.s.borrow_mut();
+    let reply = c.send(&worker, "lead@home", "the answer".into(), false, Some(&row));
+    assert_eq!(reply.unwrap().reply_to, Some(first.id.clone()));
+    drop(c);
+    assert!(answered(&x.s, &first) && !answered(&x.s, &second));
+    assert_eq!(x.after(20000).len(), 1);
+}
+
+#[tokio::test]
+async fn work_or_an_unknown_state_starts_the_three_minutes_again() {
+    let mut x = Standstill::new();
+    x.ask(&x.lead, "worker@home");
+    set(&x.s, 0, Status::Submitted);
+    x.state("idle");
+    assert!(x.after(0).is_empty());
+    for (i, state) in ["working", "available", "unavailable", "blocked"]
+        .iter()
+        .enumerate()
+    {
+        let start = 200 * i as u64;
+        x.state(state);
+        assert!(x.after(start + 100).is_empty());
+        x.state("idle");
+        assert!(x.after(start + 110).is_empty() && x.after(start + 289).is_empty());
+    }
+    // A background command that still runs is not a standstill either.
+    let shell = ["worker".to_owned()];
+    assert!(x.after_shell(700, &shell).is_empty() && x.after_shell(900, &shell).is_empty());
+    assert!(x.after(910).is_empty() && x.after(1089).is_empty());
+    assert_eq!(x.after(1090).len(), 1);
+}
+
+#[tokio::test]
+async fn an_idle_agent_that_asked_something_itself_gets_fifteen_minutes() {
+    let mut x = Standstill::new();
+    x.ask(&x.lead, "worker@home");
+    x.ask(&x.worker, "lead@home");
+    set(&x.s, 0, Status::Submitted);
+    x.state("idle");
+    assert!(x.after(0).is_empty() && x.after(180).is_empty() && x.after(899).is_empty());
+    // Its own question keeps being new, but the wait still ends.
+    change(&x.s, 1, |m| m.message.created += 600);
+    assert!(x.after(899).is_empty());
+    assert_eq!(x.after(900).len(), 1);
+
+    // An answer to its own question ends the wait at once.
+    let mut x = Standstill::new();
+    x.ask(&x.lead, "worker@home");
+    x.ask(&x.worker, "lead@home");
+    let own_row = mail(&x.s).remove(1);
+    set(&x.s, 0, Status::Submitted);
+    x.state("idle");
+    assert!(x.after(0).is_empty() && x.after(400).is_empty());
+    let mut c = x.s.borrow_mut();
+    c.send(&x.lead, "worker@home", "yes".into(), false, Some(&own_row))
+        .unwrap();
+    drop(c);
+    assert_eq!(x.after(401).len(), 1);
+
+    // A blocked agent does not wait for its own question.
+    let mut x = Standstill::new();
+    x.ask(&x.lead, "worker@home");
+    x.ask(&x.worker, "lead@home");
+    x.state("blocked");
+    assert!(x.after(0).is_empty());
+    assert_eq!(x.after(180).len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_owner_of_the_askers_name_is_told_nothing() {
+    let mut x = Standstill::new();
+    let question = x.ask(&x.lead, "worker@home");
+    set(&x.s, 0, Status::Submitted);
+    x.state("idle");
+    let identities = x.s.borrow().disk.list_identities().unwrap();
+    let key = identities.as_array().unwrap().iter().find_map(|row| {
+        let key = row["id"].as_str()?;
+        let c = x.s.borrow();
+        c.disk.identities.is(&x.lead.session, key).then_some(key)
+    });
+    end(&x.s, "lead").await;
+    assert!(x.after(0).is_empty() && x.after(180).is_empty());
+    let stranger = live(&x.s, "lead", false);
+    assert!(x.after(200).is_empty() && x.after(2000).is_empty());
+    assert!(mail(&x.s).iter().all(|m| m.message.dst != stranger.session));
+    end(&x.s, "lead").await;
+    // The same identity gets it after it came back.
+    let back = Agent {
+        session: core::id().unwrap(),
+        ..x.lead.clone()
+    };
+    let mut c = x.s.borrow_mut();
+    c.edit(|d| {
+        d.identities.bind(&back, false, key)?;
+        let binding = back.session.clone();
+        let agent = back.clone();
+        d.regs
+            .insert("lead".into(), Registration { agent, binding });
+        Ok(())
+    })
+    .unwrap();
+    drop(c);
+    let notices = x.after(2010);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].dst, back.session);
+    assert!(notices[0].body.contains(&question.id));
+}
+
+#[tokio::test]
+async fn an_asker_on_another_host_is_told_over_the_existing_link() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempdir().unwrap();
+            let (a, b) = (node(dir.path(), "a"), node(dir.path(), "b"));
+            let alice = live(&a, "alice", false);
+            live(&b, "bob", false);
+            trust(&b, "a", invite(&a, "b").await).await;
+            connect(&a, &b);
+            wait_for(|| a.borrow().resolve("bob@b").is_ok()).await;
+            let sent = a
+                .borrow_mut()
+                .send(&alice, "bob@b", "question".into(), true, None);
+            let question = sent.unwrap();
+            wait_for(|| mail(&b).len() == 1).await;
+            b.borrow_mut()
+                .edit(|d| {
+                    d.regs.get_mut("bob").unwrap().agent.state = "blocked".into();
+                    Ok(())
+                })
+                .unwrap();
+            let (mut watch, t) = (watch::Watch::default(), core::now());
+            watch::check(&b, &mut watch, t, &[]).unwrap();
+            watch::check(&b, &mut watch, t + 180, &[]).unwrap();
+            wait_for(|| mail(&a).len() == 2).await;
+            let notice = mail(&a).remove(1);
+            assert_eq!(notice.status, Status::Queued);
+            assert_eq!(notice.message.dst, alice.session);
+            assert!(notice.message.body.contains(&question.id));
         })
         .await;
 }
