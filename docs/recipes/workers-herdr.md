@@ -59,13 +59,13 @@ herdr agent prompt NAME 'Register with relay as NAME. Your lead is LEAD. TASK. O
 
 ## Look
 
-- `herdr agent list` shows who is working, idle or blocked. A blocked worker waits for your user.
+- `herdr agent list` shows who is working, idle or blocked. A blocked worker waits for your user. An idle one can also be waiting, because it asked in plain text. If it has not reported, ask it.
 - `herdr agent read NAME --source recent-unwrapped --lines 40` shows its screen.
 - A crashed worker cannot tell you. If you hear nothing for longer than the task should take, look.
 
 ## Finish
 
-Check the pull request. Merge it only if your user wants you to. Then remove the worker. The workspace is the first part of the pane, such as `w5`:
+Check the pull request, as in [the other example](workers.md#finish). Merge it only if your user wants you to. Then remove the worker. The workspace is the first part of the pane, such as `w5`:
 
 ```sh
 herdr worktree remove --workspace WORKSPACE

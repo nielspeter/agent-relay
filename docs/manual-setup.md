@@ -22,7 +22,7 @@ This works on a Mac with Apple Silicon and on Linux. It installs the latest rele
 | --- | --- |
 | Install the skill too | `... \| sh -s -- --claude-skill --codex-skill` |
 | Replace an existing version | `... \| sh -s -- --upgrade` after you [stopped the service](services.md#upgrade-or-remove) |
-| Choose a version | `... \| RELAY_VERSION=0.3.1 sh` |
+| Choose a version | `... \| RELAY_VERSION=0.3.2 sh` |
 
 - The program goes to `~/.local/bin`, and the service templates to `~/.local/share/agent-relay`.
 - It does not change your PATH, start a service or connect machines.
@@ -45,12 +45,12 @@ Download the package for your machine and its `.sha256` file from the [latest re
 You need stable [Rust](https://rustup.rs), a native linker and the system's SQLite 3. On Linux that is `libsqlite3.so.0`.
 
 ```sh
-cargo install --locked --git https://github.com/nielspeter/agent-relay --tag v0.3.1 --root ~/.local
+cargo install --locked --git https://github.com/nielspeter/agent-relay --tag v0.3.2 --root ~/.local
 export PATH="$HOME/.local/bin:$PATH"
 relay --version
 ```
 
-To try the newest code, leave out `--tag v0.3.1`. Every change also gets a [tested build](https://github.com/nielspeter/agent-relay/actions/workflows/native.yml), which you can download when signed in to GitHub.
+To try the newest code, leave out `--tag v0.3.2`. Every change also gets a [tested build](https://github.com/nielspeter/agent-relay/actions/workflows/native.yml), which you can download when signed in to GitHub.
 
 Coming from `remote-a2a`? Follow the [migration guide](services.md#migrate-from-remote-a2a) before you start the new service.
 
