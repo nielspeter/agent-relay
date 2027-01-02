@@ -1988,6 +1988,32 @@ impl Standstill {
         })
         .unwrap()
     }
+    // The key that gives an agent its identity back under a new session.
+    fn key(&self, agent: &Agent) -> String {
+        let identities = self.s.borrow().disk.list_identities().unwrap();
+        let mut keys = identities.as_array().unwrap().iter();
+        let c = self.s.borrow();
+        let own = |key: &&str| c.disk.identities.is(&agent.session, key);
+        let key = keys.find_map(|row| row["id"].as_str().filter(own));
+        key.unwrap().to_owned()
+    }
+    fn back(&self, agent: &Agent, key: &str, state: &str) -> Agent {
+        let back = Agent {
+            session: core::id().unwrap(),
+            state: state.into(),
+            ..agent.clone()
+        };
+        let mut c = self.s.borrow_mut();
+        c.edit(|d| {
+            d.identities.bind(&back, false, Some(key))?;
+            let (agent, binding) = (back.clone(), back.session.clone());
+            d.regs
+                .insert(agent.name.clone(), Registration { agent, binding });
+            Ok(())
+        })
+        .unwrap();
+        back
+    }
     // Look again after so many seconds and return every notice so far.
     fn after(&mut self, seconds: u64) -> Vec<core::Message> {
         self.after_shell(seconds, &[])
@@ -2066,6 +2092,10 @@ async fn an_idle_agent_is_reported_once_and_its_answer_still_arrives() {
     drop(c);
     assert!(answered(&x.s, &first) && !answered(&x.s, &second));
     assert_eq!(x.after(20000).len(), 1);
+    // Nor when that answer is lost and its question is open again.
+    set(&x.s, 3, Status::Rejected);
+    assert!(!answered(&x.s, &first));
+    assert_eq!(x.after(20010).len() + x.after(30000).len(), 2);
 }
 
 #[tokio::test]
@@ -2134,12 +2164,7 @@ async fn a_new_owner_of_the_askers_name_is_told_nothing() {
     let question = x.ask(&x.lead, "worker@home");
     set(&x.s, 0, Status::Submitted);
     x.state("idle");
-    let identities = x.s.borrow().disk.list_identities().unwrap();
-    let key = identities.as_array().unwrap().iter().find_map(|row| {
-        let key = row["id"].as_str()?;
-        let c = x.s.borrow();
-        c.disk.identities.is(&x.lead.session, key).then_some(key)
-    });
+    let key = x.key(&x.lead);
     end(&x.s, "lead").await;
     assert!(x.after(0).is_empty() && x.after(180).is_empty());
     let stranger = live(&x.s, "lead", false);
@@ -2147,25 +2172,46 @@ async fn a_new_owner_of_the_askers_name_is_told_nothing() {
     assert!(mail(&x.s).iter().all(|m| m.message.dst != stranger.session));
     end(&x.s, "lead").await;
     // The same identity gets it after it came back.
-    let back = Agent {
-        session: core::id().unwrap(),
-        ..x.lead.clone()
-    };
-    let mut c = x.s.borrow_mut();
-    c.edit(|d| {
-        d.identities.bind(&back, false, key)?;
-        let binding = back.session.clone();
-        let agent = back.clone();
-        d.regs
-            .insert("lead".into(), Registration { agent, binding });
-        Ok(())
-    })
-    .unwrap();
-    drop(c);
+    let back = x.back(&x.lead, &key, "available");
     let notices = x.after(2010);
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].dst, back.session);
     assert!(notices[0].body.contains(&question.id));
+}
+
+#[tokio::test]
+async fn a_question_that_cannot_be_reported_does_not_hold_back_another() {
+    let mut x = Standstill::new();
+    let first = x.ask(&x.lead, "worker@home");
+    let second = x.ask(&x.lead, "worker@home");
+    set(&x.s, 0, Status::Submitted);
+    // The lead restarts. Only a submitted question follows it.
+    let key = x.key(&x.lead);
+    end(&x.s, "lead").await;
+    x.back(&x.lead, &key, "available");
+    set(&x.s, 1, Status::Queued);
+    x.state("blocked");
+    assert!(x.after(0).is_empty());
+    let notices = x.after(180);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].body.contains(&first.id) && !notices[0].body.contains(&second.id));
+}
+
+#[tokio::test]
+async fn an_agent_that_was_away_starts_the_three_minutes_again() {
+    let mut x = Standstill::new();
+    x.ask(&x.lead, "worker@home");
+    set(&x.s, 0, Status::Submitted);
+    x.state("idle");
+    assert!(x.after(0).is_empty());
+    let key = x.key(&x.worker);
+    end(&x.s, "worker").await;
+    assert!(x.after(80).is_empty() && x.after(350).is_empty());
+    x.back(&x.worker, &key, "idle");
+    assert!(x.after(360).is_empty() && x.after(539).is_empty());
+    let notices = x.after(540);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].body.contains("idle for 3 minutes"));
 }
 
 #[tokio::test]

@@ -564,18 +564,14 @@ impl Core {
         Ok(Some((q.src.clone(), q.dst.clone())))
     }
 
-    // A notice about open questions is an ordinary message from the asked
-    // agent. It goes only where the answer itself could still go.
-    pub fn notify_asker(&mut self, questions: &[Mail], body: String) -> Result<Message> {
-        let q = &questions.first().context("no question")?.message;
+    // A notice about an open question goes only where its answer could
+    // still go. Returns the asked agent, which the notice comes from.
+    pub fn may_notify(&self, question: &Mail) -> Result<Agent> {
+        let q = &question.message;
         let name = q.to.split_once('@').context("missing host")?.0;
-        let agent = self.disk.available(name).cloned();
-        let agent = agent.context("agent unpublished")?;
-        let asker = self.resolve(&q.from)?;
-        for old in questions {
-            self.reply_sessions(old, &agent, &asker)?;
-        }
-        self.send(&agent, &q.from, body, false, None)
+        let agent = self.disk.available(name).context("agent unpublished")?;
+        self.reply_sessions(question, agent, &self.resolve(&q.from)?)?;
+        Ok(agent.clone())
     }
 
     pub fn send(

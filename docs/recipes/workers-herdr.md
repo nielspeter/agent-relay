@@ -48,7 +48,7 @@ Tell it who it is:
 herdr agent prompt NAME 'Register with relay as NAME. Your lead is LEAD. It sends you your task over Relay. Before you stop, always tell your lead with relay: finished, waiting for something, or a question.'
 ```
 
-When `relay_agents` shows the worker, send the task with `relay_ask` and `wait=false`: `TASK. Open a pull request when it is ready, but do not merge it. Answer this when you are done.` Because you asked, Relay tells you if the worker stands still for three minutes without answering, for example at an approval.
+When `relay_agents` shows the worker, send the task with `relay_ask` and `wait=false`: `TASK. Open a pull request when it is ready, but do not merge it. Answer this when you are done.` Because you asked, Relay tells you if the worker stands still for three minutes without answering, for example at an approval. This needs a worker that registered with the Relay tool `relay_register`, as this prompt makes it do. Relay does not watch a pane that was registered with `relay register` from its shell.
 
 - A new worktree has no installed dependencies. If the project needs them, make that the first step of the task.
 - A worker only knows the rules that its own tool reads, such as `AGENTS.md` for Codex and `CLAUDE.md` for Claude Code. Put other project rules in the task, for example how to write commits.

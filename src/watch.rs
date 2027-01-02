@@ -12,13 +12,15 @@ const ASKS: &str = "reply_to IS NULL AND created>?1 AND json_extract(message, '$
 
 #[derive(Default)]
 struct Seen {
-    // Empty while the agent works or its state is unknown.
-    state: String,
+    // The standstill and the session it was seen in. Empty while the agent
+    // works, is away or its state is unknown.
+    at: (String, String),
     since: u64,
     told: bool,
 }
 
-/// Open questions by ID. Kept in memory only, so a restart can repeat a notice.
+/// Asks by ID, until they expire. Kept in memory only, so a restart can
+/// repeat a notice.
 #[derive(Default)]
 pub struct Watch(BTreeMap<String, Seen>);
 
@@ -26,16 +28,23 @@ pub struct Watch(BTreeMap<String, Seen>);
 pub fn check(s: &Shared, watch: &mut Watch, t: u64, shell: &[String]) -> Result<()> {
     let mut c = s.borrow_mut();
     let d = &c.disk;
-    let mut open = d.mail.select(ASKS, &[t.saturating_sub(TTL).into()])?;
-    for i in (0..open.len()).rev() {
-        if d.answer(&open[i].message)?.is_some() {
-            open.remove(i);
+    let asks = d.mail.select(ASKS, &[t.saturating_sub(TTL).into()])?;
+    // An answer can still fail and open its question again, so `told` stays.
+    let old = std::mem::take(&mut watch.0);
+    let mut open = Vec::new();
+    for q in &asks {
+        let (told, since) = (old.get(&q.message.id).is_some_and(|p| p.told), t);
+        let seen = Seen {
+            told,
+            since,
+            ..Seen::default()
+        };
+        watch.0.insert(q.message.id.clone(), seen);
+        if d.answer(&q.message)?.is_none() {
+            open.push(q);
         }
     }
-    watch
-        .0
-        .retain(|id, _| open.iter().any(|q| q.message.id == *id));
-    let mut notices = BTreeMap::<_, Vec<_>>::new();
+    let mut notices = BTreeMap::<_, (Agent, Vec<_>)>::new();
     for a in d.regs.values().map(|r| &r.agent) {
         let state = a.state.as_str();
         let still = matches!(a.adapter.as_str(), "claude" | "codex")
@@ -47,13 +56,18 @@ pub fn check(s: &Shared, watch: &mut Watch, t: u64, shell: &[String]) -> Result<
         for q in open.iter().filter(|q| d.owns_endpoint(a, q, false)) {
             let queued = q.status == Status::Queued && !q.fetched;
             let counts = q.fetched || q.status == Status::Submitted || queued && state == "blocked";
-            let state = if still && counts { state } else { "" };
+            if !(still && counts) {
+                continue;
+            }
             let seen = watch.0.entry(q.message.id.clone()).or_default();
-            if seen.state != state {
-                (seen.state, seen.since) = (state.into(), t);
+            seen.at = (state.to_owned(), a.session.clone());
+            if let Some(before) = old.get(&q.message.id).filter(|p| p.at == seen.at) {
+                seen.since = before.since;
             }
             let age = t.saturating_sub(seen.since);
-            if !state.is_empty() && !seen.told && age >= STILL && (!waits || age >= OWN_ASK) {
+            let due = !seen.told && age >= STILL && (!waits || age >= OWN_ASK);
+            // Only where the answer itself could still go. Tried again later.
+            if due && let Ok(agent) = c.may_notify(q) {
                 let line = format!(
                     "\nask {}: still unanswered. Relay has seen {} {state} for {} minutes.{}",
                     q.message.id,
@@ -62,22 +76,22 @@ pub fn check(s: &Shared, watch: &mut Watch, t: u64, shell: &[String]) -> Result<
                     if queued { " Not delivered yet." } else { "" }
                 );
                 let asker = (q.message.to.clone(), q.message.from.clone(), &q.message.src);
-                notices.entry(asker).or_default().push((q, line));
+                let group = notices.entry(asker).or_insert((agent, Vec::new()));
+                if group.1.len() < LISTED {
+                    group.1.push((&q.message.id, line));
+                }
             }
         }
     }
-    for ((agent, _, _), rows) in &notices {
-        let rows = &rows[..rows.len().min(LISTED)];
+    for ((to, from, _), (agent, rows)) in notices {
         let lines: String = rows.iter().map(|(_, line)| line.as_str()).collect();
         let body = format!(
-            "Automatic notice from Relay. {agent} did not write it. \
+            "Automatic notice from Relay. {to} did not write it. \
              It is not an answer and needs no reply.{lines}"
         );
-        let questions: Vec<_> = rows.iter().map(|(q, _)| (*q).clone()).collect();
-        // Refused for a new owner of the asker's name. Tried again while offline.
-        if c.notify_asker(&questions, body).is_ok() {
-            for q in questions {
-                watch.0.entry(q.message.id).or_default().told = true;
+        if c.send(&agent, &from, body, false, None).is_ok() {
+            for (id, _) in rows {
+                watch.0.entry(id.clone()).or_default().told = true;
             }
         }
     }
