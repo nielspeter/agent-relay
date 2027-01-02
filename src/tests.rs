@@ -731,6 +731,8 @@ async fn an_answer_waits_for_its_asker_to_come_back() {
     let stranger = live(&s, "alice", false);
     assert!(next(&s, &session(&stranger)).is_none() && !readable(&stranger));
     end(&s, "alice").await;
+    // Nor does it matter that the one who answered ends.
+    end(&s, "bob").await;
     assert_eq!(statuses(&s)[1], Status::Queued);
     // A restarted conversation gets its name back like this.
     let identities = s.borrow().disk.list_identities().unwrap();
@@ -756,7 +758,7 @@ async fn an_answer_waits_for_its_asker_to_come_back() {
     change(&s, 1, |m| m.message.created -= core::TTL);
     s.borrow_mut().edit(|_| Ok(())).unwrap();
     assert_eq!(statuses(&s)[1], Status::Expired);
-    assert!(next(&s, &session(&back)).is_none());
+    assert!(next(&s, &session(&back)).is_none() && !readable(&back));
 }
 
 #[tokio::test]
