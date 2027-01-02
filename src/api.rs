@@ -642,6 +642,8 @@ impl WaitingAsk {
             let replies = d.mail.select(queued, &[(&self.question.id).into()])?;
             if let Some(mut row) = replies.into_iter().find(|r| r.answers(&self.question)) {
                 row.status = Status::Submitted;
+                // The caller has read it, so it is no unread answer later.
+                row.fetched = true;
                 d.mail.update(&row)?;
             }
             Ok(())

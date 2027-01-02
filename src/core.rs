@@ -299,9 +299,10 @@ impl Disk {
         if let Some(r) = self.regs.remove(name) {
             self.identities.retire(&r.agent, reason);
             // Another host may already hold what this agent sent there.
-            // Only its receipt can settle those messages.
+            // Only its receipt can settle those messages. An answer waits
+            // until it expires, in case its asker's identity comes back.
             for mut m in self.mail.select(
-                "status IN ('pending', 'queued') AND recipient_host=?1
+                "status IN ('pending', 'queued') AND recipient_host=?1 AND reply_to IS NULL
                  AND (recipient_session=?2 OR (sender_host=?1 AND sender_session=?2))",
                 &[(&self.host).into(), (&r.agent.session).into()],
             )? {

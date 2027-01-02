@@ -493,12 +493,7 @@ async fn mcp_denies_operator_tools() {
     assert_eq!(v["result"]["isError"], true)
 }
 
-#[tokio::test]
-async fn mcp_answers_after_a_malformed_line() {
-    let ping = |id: u8| format!("{}\n", json!({"jsonrpc":"2.0","id":id,"method":"ping"}));
-    // The end of the long line would be a request if it were read on its own.
-    let long = " ".repeat(link::MAX_FRAME + 1) + &ping(9);
-    let input = [&ping(1), "not json\n", &ping(2), &long, &ping(3)].concat();
+async fn mcp_answers(input: &str) -> Vec<Value> {
     let (mut client, server) = tokio::io::duplex(8192);
     mcp::serve(Path::new("/"), input.as_bytes(), server)
         .await
@@ -507,10 +502,18 @@ async fn mcp_answers_after_a_malformed_line() {
     tokio::io::AsyncReadExt::read_to_string(&mut client, &mut out)
         .await
         .unwrap();
-    let answers: Vec<Value> = out
-        .lines()
+    out.lines()
         .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
+        .collect()
+}
+
+#[tokio::test]
+async fn mcp_answers_after_a_malformed_line() {
+    let ping = |id: u8| format!("{}\n", json!({"jsonrpc":"2.0","id":id,"method":"ping"}));
+    // The end of the long line would be a request if it were read on its own.
+    let long = " ".repeat(link::MAX_FRAME + 1) + &ping(9);
+    let input = [&ping(1), "not json\n", &ping(2), &long, &ping(3)].concat();
+    let answers = mcp_answers(&input).await;
     let ids: Vec<&Value> = answers.iter().map(|a| &a["id"]).collect();
     assert_eq!(
         ids,
@@ -519,6 +522,31 @@ async fn mcp_answers_after_a_malformed_line() {
     for i in [1, 3] {
         assert_eq!(answers[i]["error"]["code"], -32700);
     }
+}
+
+#[tokio::test]
+async fn mcp_rejects_invalid_requests_but_ignores_notifications() {
+    let input = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}
+42
+[{"jsonrpc":"2.0","id":9,"method":"ping"}]
+{}
+{"jsonrpc":"2.0","method":false}
+{"jsonrpc":"2.0","id":8}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"ping"}
+"#;
+    let answers = mcp_answers(input).await;
+    assert_eq!(answers.len(), 7);
+    assert_eq!(answers[0]["id"], 1);
+    for answer in &answers[1..5] {
+        assert_eq!(
+            answer,
+            &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}})
+        );
+    }
+    assert_eq!(answers[5]["id"], 8);
+    assert_eq!(answers[5]["error"]["code"], -32600);
+    assert_eq!(answers[6]["id"], 2);
 }
 
 #[tokio::test]
@@ -685,7 +713,7 @@ async fn an_undelivered_reply_does_not_use_up_the_question() {
     };
     call(&s, &bob, reply("lost")).await.unwrap();
     end(&s, "alice").await;
-    assert_eq!(mail(&s)[1].status, Status::Rejected);
+    set(&s, 1, Status::Expired);
     live(&s, "alice", true);
     let fetched = |value| change(&s, 1, |m| m.fetched = value);
     // The sender read this reply before its session ended, so it counts.
@@ -698,6 +726,78 @@ async fn an_undelivered_reply_does_not_use_up_the_question() {
     assert_eq!(receipt(&s, 0), "answered");
     let err = call(&s, &bob, reply("third")).await.unwrap_err();
     assert!(err.to_string().contains("already answered"));
+}
+
+#[tokio::test]
+async fn an_answer_waits_for_its_asker_to_come_back() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let bob = reg(&s, "bob").await;
+    let alice = live(&s, "alice", false);
+    let send = |from: &Agent, to: &str, asked| {
+        let mut c = s.borrow_mut();
+        c.send(from, to, "text".into(), asked, None).unwrap()
+    };
+    let question = send(&alice, "bob@home", true);
+    let reply = Action::Reply {
+        id: question.id.clone(),
+        body: "the answer".into(),
+    };
+    call(&s, &bob, reply).await.unwrap();
+    let sender = s.borrow().resolve("bob@home").unwrap();
+    send(&sender, "alice@home", false);
+    end(&s, "alice").await;
+    // Only the answer is kept.
+    assert_eq!(statuses(&s)[1..], [Status::Queued, Status::Rejected]);
+    assert!(answered(&s, &question));
+    let session = |agent: &Agent| Registration {
+        binding: agent.session.clone(),
+        agent: agent.clone(),
+    };
+    let readable = |agent: &Agent| s.borrow().disk.owns_endpoint(agent, &mail(&s)[1], false);
+    // A different agent that takes the name never gets it.
+    let stranger = live(&s, "alice", false);
+    assert!(next(&s, &session(&stranger)).is_none() && !readable(&stranger));
+    end(&s, "alice").await;
+    // Nor does it matter that the one who answered ends.
+    end(&s, "bob").await;
+    assert_eq!(statuses(&s)[1], Status::Queued);
+    // A restarted conversation gets its name back like this.
+    let identities = s.borrow().disk.list_identities().unwrap();
+    let key = identities.as_array().unwrap().iter().find_map(|row| {
+        let key = row["id"].as_str()?;
+        let c = s.borrow();
+        c.disk.identities.is(&alice.session, key).then_some(key)
+    });
+    let back = Agent {
+        session: core::id().unwrap(),
+        ..alice.clone()
+    };
+    s.borrow_mut()
+        .edit(|d| {
+            d.identities.bind(&back, false, key)?;
+            d.regs.insert("alice".into(), session(&back));
+            Ok(())
+        })
+        .unwrap();
+    // An ask of the earlier session that is still being answered goes first.
+    let asks = |id: Option<String>| {
+        let mut c = s.borrow_mut();
+        c.waiting_asks = id
+            .into_iter()
+            .map(|id| (id, alice.session.clone()))
+            .collect();
+    };
+    asks(Some(question.id.clone()));
+    assert!(next(&s, &session(&back)).is_none());
+    asks(None);
+    assert_eq!(next(&s, &session(&back)).unwrap().body, "the answer");
+    assert!(readable(&back));
+    // An answer that nobody fetches still expires.
+    change(&s, 1, |m| m.message.created -= core::TTL);
+    s.borrow_mut().edit(|_| Ok(())).unwrap();
+    assert_eq!(statuses(&s)[1], Status::Expired);
+    assert!(next(&s, &session(&back)).is_none() && !readable(&back));
 }
 
 #[tokio::test]
@@ -1360,7 +1460,7 @@ async fn failed_messages_notify_their_sender_once() {
     let second = send(&alice, "bob@home", "private two", false);
     send(&alice, "bob@home", "read", false);
     change(&s, 2, |m| m.fetched = true);
-    // A failed reply leaves its question open, so it needs no notice.
+    // A reply waits for its asker to come back, and never needs a notice.
     send(&bob, "alice@home", "question", true);
     let question = mail(&s)[3].clone();
     s.borrow_mut()
@@ -1370,7 +1470,7 @@ async fn failed_messages_notify_their_sender_once() {
     use Status::*;
     assert_eq!(
         statuses(&s),
-        [Rejected, Rejected, Rejected, Submitted, Rejected]
+        [Rejected, Rejected, Rejected, Submitted, Queued]
     );
     assert_eq!(alerts(&s), [true, true, true, false, false]);
     let reg = s.borrow().disk.regs["alice"].clone();

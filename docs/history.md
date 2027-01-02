@@ -43,7 +43,7 @@ If several identities have used the name, select the intended inactive UUID from
 
 ### Answer after a reload
 
-When you explicitly resume the same identity and name, `relay inbox` includes unanswered sends and asks with transport status `submitted` that remain within retention. `relay inbox --sent` also includes earlier submitted requests and their receipts. These entries have `recovered: true`. Listing them leaves receipts unchanged. Verify the sender, recipient and message ID before answering. Use `relay reply MESSAGE_ID "answer"` once. The request then leaves the recovered inbox and remains in history.
+When you explicitly resume the same identity and name, `relay inbox` includes unanswered sends and asks with transport status `submitted` that remain within retention. `relay inbox --sent` also includes earlier submitted requests and their receipts. These entries have `recovered: true`. Listing them leaves receipts unchanged. Verify the sender, recipient and message ID before answering. Use `relay reply MESSAGE_ID "answer"` once. The request then leaves the recovered inbox and remains in history. An answer that was still waiting for delivery when the session ended is kept until it expires. Relay delivers it after the resume, and `relay inbox` shows answers the identity has not read yet. A different agent that takes the name never gets them.
 
 A new answer to your earlier request reaches your current session through the usual notification path. Both peers must support recovery and each replaced session must resume its identity at its original address, explicitly or by restarting its Claude Code conversation. A fresh registration cannot inherit an exchange by name.
 
