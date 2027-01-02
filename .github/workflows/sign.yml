@@ -56,6 +56,8 @@ jobs:
           security unlock-keychain -p "$password" "$keychain"
           security import "$work/identity.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign >/dev/null
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          # codesign only finds the certificate chain in listed keychains.
+          security list-keychains -d user -s "$keychain"
           identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/ {print $2}')
           [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]] || { echo "Expected one valid Developer ID Application identity"; exit 1; }
           codesign --force --timestamp --options runtime --identifier io.github.nielspeter.agent-relay \
