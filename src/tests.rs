@@ -493,12 +493,7 @@ async fn mcp_denies_operator_tools() {
     assert_eq!(v["result"]["isError"], true)
 }
 
-#[tokio::test]
-async fn mcp_answers_after_a_malformed_line() {
-    let ping = |id: u8| format!("{}\n", json!({"jsonrpc":"2.0","id":id,"method":"ping"}));
-    // The end of the long line would be a request if it were read on its own.
-    let long = " ".repeat(link::MAX_FRAME + 1) + &ping(9);
-    let input = [&ping(1), "not json\n", &ping(2), &long, &ping(3)].concat();
+async fn mcp_answers(input: &str) -> Vec<Value> {
     let (mut client, server) = tokio::io::duplex(8192);
     mcp::serve(Path::new("/"), input.as_bytes(), server)
         .await
@@ -507,10 +502,18 @@ async fn mcp_answers_after_a_malformed_line() {
     tokio::io::AsyncReadExt::read_to_string(&mut client, &mut out)
         .await
         .unwrap();
-    let answers: Vec<Value> = out
-        .lines()
+    out.lines()
         .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
+        .collect()
+}
+
+#[tokio::test]
+async fn mcp_answers_after_a_malformed_line() {
+    let ping = |id: u8| format!("{}\n", json!({"jsonrpc":"2.0","id":id,"method":"ping"}));
+    // The end of the long line would be a request if it were read on its own.
+    let long = " ".repeat(link::MAX_FRAME + 1) + &ping(9);
+    let input = [&ping(1), "not json\n", &ping(2), &long, &ping(3)].concat();
+    let answers = mcp_answers(&input).await;
     let ids: Vec<&Value> = answers.iter().map(|a| &a["id"]).collect();
     assert_eq!(
         ids,
@@ -519,6 +522,31 @@ async fn mcp_answers_after_a_malformed_line() {
     for i in [1, 3] {
         assert_eq!(answers[i]["error"]["code"], -32700);
     }
+}
+
+#[tokio::test]
+async fn mcp_rejects_invalid_requests_but_ignores_notifications() {
+    let input = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}
+42
+[{"jsonrpc":"2.0","id":9,"method":"ping"}]
+{}
+{"jsonrpc":"2.0","method":false}
+{"jsonrpc":"2.0","id":8}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"ping"}
+"#;
+    let answers = mcp_answers(input).await;
+    assert_eq!(answers.len(), 7);
+    assert_eq!(answers[0]["id"], 1);
+    for answer in &answers[1..5] {
+        assert_eq!(
+            answer,
+            &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}})
+        );
+    }
+    assert_eq!(answers[5]["id"], 8);
+    assert_eq!(answers[5]["error"]["code"], -32600);
+    assert_eq!(answers[6]["id"], 2);
 }
 
 #[tokio::test]

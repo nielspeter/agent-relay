@@ -457,14 +457,20 @@ where
             continue;
         };
         asks.retain(|(_, stop)| !stop.is_closed());
+        let Some(method) = req["method"].as_str() else {
+            let id = req.get("id").filter(|id| id.is_string() || id.is_number());
+            let error = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"Invalid Request"}});
+            respond(&w, &error).await?;
+            continue;
+        };
         let Some(id) = req.get("id") else {
-            if req["method"] == "notifications/cancelled" {
+            if method == "notifications/cancelled" {
                 // Dropping the sender stops the ask. See below.
                 asks.retain(|(id, _)| *id != req["params"]["requestId"]);
             }
             continue;
         };
-        if req["method"] == "tools/call" && req["params"]["name"] == "relay_ask" {
+        if method == "tools/call" && req["params"]["name"] == "relay_ask" {
             let (stop, stopped) = oneshot::channel();
             asks.push((id.clone(), stop));
             let (dir, w) = (dir.to_owned(), w.clone());
