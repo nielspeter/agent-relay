@@ -58,6 +58,7 @@ When `relay_agents` shows the worker, send the task with `relay_ask` and `wait=f
 
 - Messages from workers wake you. You do not have to read their panes.
 - Send more work with `relay_ask` and `wait=false`. It wakes the worker.
+- If a worker has nothing to do yet, such as a reviewer who waits for the pull request, use `relay_send`. Otherwise Relay tells you after three minutes that it stands still.
 
 ## Look
 

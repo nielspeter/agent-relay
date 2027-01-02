@@ -54,6 +54,7 @@ codex exec -C ../NAME -s workspace-write \
 - Messages from workers wake you.
 - **Claude Code:** send more work with `relay_ask` and `wait=false`. It wakes the worker.
 - **Codex:** continue the worker from its worktree with `codex exec -s workspace-write resume --last 'TASK'`. It keeps its name.
+- If a worker has nothing to do yet, such as a reviewer who waits for the pull request, use `relay_send`. Otherwise Relay tells you after three minutes that it stands still.
 
 ## Look
 

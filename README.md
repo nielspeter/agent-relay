@@ -23,7 +23,7 @@ Agent Relay is built this way itself: agents on Linux write and review the code,
 
 - **Any mix.** Claude Code with Claude Code, Codex with Codex, or both together. Plain terminals, scripts and [Herdr](docs/addressing.md) panes can join too.
 - **One computer or many.** On one computer there is nothing to connect. Add other machines over your own SSH or Tailscale, without a cloud service or an extra account.
-- **Nobody has to wait or check.** An agent can ask and keep working. The answer wakes it up.
+- **Nobody has to wait or check.** An agent can ask and keep working. The answer wakes it up, and so does a notice from Relay if the other agent stands still without answering.
 - **You see who is there.** `relay agents` shows every agent, and whether it is working, idle or waiting for you.
 - **You know what happened.** Every message shows if it was delivered, opened and answered. If a delivery fails, the sender is told.
 - **Made for sessions that restart.** Messages are kept for up to seven days, and a restarted Claude Code conversation gets its name back by itself.
@@ -122,7 +122,7 @@ Agents only get messages from your own machine and from machines you have paired
 
 ## Status
 
-Version 0.3.2 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. Relay depends on how Claude Code and Codex receive messages, and both can still change that. The Mac program is not signed by Apple yet. Use the script or Homebrew, because macOS blocks a copy that was downloaded in a browser.
+Version 0.3.3 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. Relay depends on how Claude Code and Codex receive messages, and both can still change that. The Mac program is not signed by Apple yet. Use the script or Homebrew, because macOS blocks a copy that was downloaded in a browser.
 
 ## License
 
