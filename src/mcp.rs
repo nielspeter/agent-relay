@@ -458,7 +458,8 @@ where
         };
         asks.retain(|(_, stop)| !stop.is_closed());
         let Some(method) = req["method"].as_str() else {
-            let error = json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}});
+            let id = req.get("id").filter(|id| id.is_string() || id.is_number());
+            let error = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"Invalid Request"}});
             respond(&w, &error).await?;
             continue;
         };

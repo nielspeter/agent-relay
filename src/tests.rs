@@ -531,11 +531,12 @@ async fn mcp_rejects_invalid_requests_but_ignores_notifications() {
 [{"jsonrpc":"2.0","id":9,"method":"ping"}]
 {}
 {"jsonrpc":"2.0","method":false}
+{"jsonrpc":"2.0","id":8}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"ping"}
 "#;
     let answers = mcp_answers(input).await;
-    assert_eq!(answers.len(), 6);
+    assert_eq!(answers.len(), 7);
     assert_eq!(answers[0]["id"], 1);
     for answer in &answers[1..5] {
         assert_eq!(
@@ -543,7 +544,9 @@ async fn mcp_rejects_invalid_requests_but_ignores_notifications() {
             &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}})
         );
     }
-    assert_eq!(answers[5]["id"], 2);
+    assert_eq!(answers[5]["id"], 8);
+    assert_eq!(answers[5]["error"]["code"], -32600);
+    assert_eq!(answers[6]["id"], 2);
 }
 
 #[tokio::test]
