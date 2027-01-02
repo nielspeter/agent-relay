@@ -28,9 +28,10 @@ pub async fn read<R: AsyncBufRead + Unpin, T: DeserializeOwned>(
         .take(limit as u64 + 1)
         .read_until(b'\n', &mut line)
         .await?;
+    ensure!(line.len() <= limit, "oversized frame");
     ensure!(
-        line.len() <= limit && line.last() == Some(&b'\n'),
-        "closed stream or oversized frame"
+        line.last() == Some(&b'\n'),
+        "connection closed before receiving a complete frame"
     );
     Ok(serde_json::from_slice(&line)?)
 }
@@ -108,7 +109,7 @@ async fn handshake<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
             host: c.disk.host.clone(),
             version: 1,
             identity: c.disk.identity.clone(),
-            nonce: id(),
+            nonce: id()?,
         }
     };
     write(w, &me, 1024).await?;

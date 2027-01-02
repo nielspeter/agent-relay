@@ -99,6 +99,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
     new_plist = plist.with_name("dev.nielspeter.agent-relay.plist")
     unit_text = (package / "packaging" / new_unit.name).read_text().replace("relay start", "relay start --tailscale")
     plist_text = (package / "packaging" / new_plist.name).read_text().replace("__HOME__", work)
+    assert plistlib.loads(plist_text.encode())["SoftResourceLimits"]["NumberOfFiles"] > 256
     unit.write_text(unit_text.replace(".config/agent-relay", ".config/remote-a2a"))
     plist.write_text(plist_text.replace("dev.nielspeter.agent-relay", "dev.remote-a2a.relay")
                      .replace("/agent-relay.log", "/remote-a2a.log"))

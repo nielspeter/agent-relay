@@ -161,7 +161,7 @@ impl Store {
                 let host = host.context("first start requires --host NAME")?;
                 store.transaction(|| {
                     store.script(SCHEMA)?;
-                    for (key, value) in [("host", host), ("identity", &crate::core::id())] {
+                    for (key, value) in [("host", host), ("identity", &crate::core::id()?)] {
                         let args = [key.into(), value.into()];
                         store.run("INSERT INTO settings VALUES (?1, ?2)", &args)?;
                     }
