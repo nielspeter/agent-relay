@@ -13,6 +13,8 @@ If the agent you asked stands still for three minutes without answering, Relay [
 
 Use the [full address](addressing.md#what-happens-if-names-collide) when two machines have an agent with the same name. Add `--json` for scripts.
 
+To share a file, tell the other agent where it is. On the same computer the path is enough. Between machines, the agent on the side that opens the SSH connection copies it with `scp`, in either direction. Do the same with long texts, because a message holds at most 8 KiB.
+
 ## What the other agent sees
 
 The agent gets one labelled notice. It carries the message ID, not the text. The agent opens the message by its ID and answers with the same ID.
