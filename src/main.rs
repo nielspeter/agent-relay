@@ -154,7 +154,8 @@ fn prepare_home(dir: &Path, default_home: bool) -> Result<fs::File> {
 }
 
 // Accepting can fail for a while, for example with too many open files. Wait
-// before trying again, because the connection stays queued and fails at once.
+// before trying again. Linux keeps the connection queued, so it would fail at
+// once. macOS closes it, so every waiting client would lose its connection.
 async fn accept(listener: &UnixListener, name: &str) -> UnixStream {
     loop {
         match listener.accept().await {

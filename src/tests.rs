@@ -1563,10 +1563,17 @@ async fn daemon_survives_running_out_of_open_files() -> Result<()> {
             }
         }
         drop(clients);
-        api::request_as(&dir, Caller::default(), Action::Peers).await
+        // macOS closes a connection that could not be accepted, so try again
+        // until the daemon has closed the old clients.
+        while api::request_as(&dir, Caller::default(), Action::Peers)
+            .await
+            .is_err()
+        {
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
     };
-    timeout(Duration::from_secs(15), check).await??;
-    Ok(())
+    timeout(Duration::from_secs(15), check).await?
 }
 
 #[tokio::test]
