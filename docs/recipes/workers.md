@@ -28,7 +28,7 @@ The rest of this page is for the agent that leads.
 
 You need a Relay address, so that workers can reach you. Check it with `relay_whoami`. Below it is `LEAD`, and `NAME` is the worker. Start workers one after another, not at the same moment.
 
-**Claude Code** makes its own worktree and keeps running in the background:
+**Claude Code** makes its own worktree, on the branch `worktree-NAME`, and keeps running in the background. It only starts in a folder that your user trusts. In a new folder, your user has to run `claude` there once and accept the question:
 
 ```sh
 claude --bg --worktree NAME --name NAME --permission-mode auto \
@@ -55,12 +55,23 @@ codex exec -C ../NAME -s workspace-write 'PROMPT'
 ## Look
 
 - `relay_agents` shows who is `working`, `idle` or `blocked`. A `blocked` worker waits for your user.
-- `claude logs NAME` shows what a Claude Code worker is doing. Your user can open it with `claude attach NAME`.
+- Your user can open a Claude Code worker with `claude attach NAME`.
+- An `idle` worker can also be waiting, because it asked your user in plain text. If it has not reported, ask it.
 - A crashed worker cannot tell you. If you hear nothing for longer than the task should take, look.
+
+## Workers on another computer
+
+Connect the computers with Relay first. Then ask an agent on the other computer to start the worker there, and give it the whole prompt with your full address as `LEAD`, such as `lead@laptop`. The worker reports straight to you. Workers can also ask each other, for example to review a change.
 
 ## Finish
 
-Check the pull request. Merge it only if your user wants you to. Then remove the worker:
+Check the pull request. With more than one worker:
+
+- Let a worker that uses the other tool review the change before you do. It often finds something else.
+- If a review finds something, give the author the order to fix it. A Codex worker only changes things for its lead, and asks your user about anyone else.
+- Test all the changes together before you merge. Two changes can each pass their checks and still not work together.
+
+Merge only if your user wants you to. Then remove the worker:
 
 - **Claude Code:** `claude stop ID`, then `claude rm ID`. `claude --bg` printed the ID.
 - **Codex:** `relay unregister NAME`, `git worktree remove ../NAME`, `git branch -d NAME`.
