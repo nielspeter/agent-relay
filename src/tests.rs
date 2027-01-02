@@ -752,6 +752,17 @@ async fn an_answer_waits_for_its_asker_to_come_back() {
             Ok(())
         })
         .unwrap();
+    // An ask of the earlier session that is still being answered goes first.
+    let asks = |id: Option<String>| {
+        let mut c = s.borrow_mut();
+        c.waiting_asks = id
+            .into_iter()
+            .map(|id| (id, alice.session.clone()))
+            .collect();
+    };
+    asks(Some(question.id.clone()));
+    assert!(next(&s, &session(&back)).is_none());
+    asks(None);
     assert_eq!(next(&s, &session(&back)).unwrap().body, "the answer");
     assert!(readable(&back));
     // An answer that nobody fetches still expires.

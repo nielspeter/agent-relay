@@ -170,10 +170,11 @@ pub fn next(s: &Shared, r: &Registration) -> Result<Option<Message>> {
          AND (recipient_session=?2 OR reply_to IS NOT NULL)",
         &[(&c.disk.host).into(), (&r.agent.session).into()],
     )?;
-    // A waiting ask takes its answer directly.
+    // A waiting ask takes its answer directly, even if its session ended
+    // while the answer was being written to it.
     let waiting = |m: &Message| {
         let ask = m.reply_to.as_ref().and_then(|id| c.waiting_asks.get(id));
-        ask == Some(&r.agent.session)
+        ask == Some(&m.dst)
     };
     Ok(queued
         .into_iter()
