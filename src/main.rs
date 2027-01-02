@@ -20,6 +20,7 @@ use std::{
     fs,
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    pin::pin,
 };
 use tokio::{
     net::{UnixListener, UnixStream},
@@ -183,6 +184,9 @@ async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> 
     }
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut expiry = tokio::time::interval(Duration::from_secs(30));
+    // Keep these across iterations, or other work would cut the retry delay short.
+    let mut next_api = pin!(accept(&api, "api.sock"));
+    let mut next_peer = pin!(accept(&peer, "peer.sock"));
     loop {
         tokio::select! {
             _=tokio::signal::ctrl_c()=>break,
@@ -195,11 +199,13 @@ async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> 
                     );
                 }
             }
-            conn=accept(&api, "api.sock")=>{
+            conn=&mut next_api=>{
+                next_api.set(accept(&api, "api.sock"));
                 let s=s.clone();
                 spawn_local(async move{if let Err(e)=api::serve(s,conn).await{eprintln!("client: {e}")}});
             }
-            conn=accept(&peer, "peer.sock")=>{
+            conn=&mut next_peer=>{
+                next_peer.set(accept(&peer, "peer.sock"));
                 let (r,w)=conn.into_split();
                 let s=s.clone();
                 spawn_local(async move{
