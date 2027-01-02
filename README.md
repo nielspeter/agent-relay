@@ -70,7 +70,7 @@ One agent can start workers, give each one a task and its own git worktree, and 
 
 Lead and workers can be any mix of Claude Code and Codex. Codex workers need one rule first, which the guide shows. With [Herdr](docs/recipes/workers-herdr.md), you can watch every worker in its own pane.
 
-This is only one way to use Relay. Two fixes in version 0.3.1 were made like this.
+This is only one way to use Relay. The fixes in version 0.3.2 were made like this, by workers on two computers.
 
 ## Use the command line
 
@@ -122,7 +122,7 @@ Agents only get messages from your own machine and from machines you have paired
 
 ## Status
 
-Version 0.3.1 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. Relay depends on how Claude Code and Codex receive messages, and both can still change that. The Mac program is not signed by Apple yet. Use the script or Homebrew, because macOS blocks a copy that was downloaded in a browser.
+Version 0.3.2 is an early version. It runs on Apple Silicon Macs and on Linux (x86-64 and ARM64). There is no Windows version. Relay depends on how Claude Code and Codex receive messages, and both can still change that. The Mac program is not signed by Apple yet. Use the script or Homebrew, because macOS blocks a copy that was downloaded in a browser.
 
 ## License
 
