@@ -341,7 +341,7 @@ impl Disk {
         host == self.host
             && name == agent.name
             && (session == agent.session
-                || (row.recoverable()
+                || ((row.recoverable() || row.unread_answer(sent))
                     && self
                         .identities
                         .owner(&agent.session)
