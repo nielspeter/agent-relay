@@ -20,9 +20,10 @@ use std::{
     fs,
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    pin::pin,
 };
 use tokio::{
-    net::UnixListener,
+    net::{UnixListener, UnixStream},
     task::{LocalSet, spawn_local},
     time::Duration,
 };
@@ -153,6 +154,21 @@ fn prepare_home(dir: &Path, default_home: bool) -> Result<fs::File> {
     lock_home(dir)
 }
 
+// Accepting can fail for a while, for example with too many open files. Wait
+// before trying again. Linux keeps the connection queued, so it would fail at
+// once. macOS closes it, so every waiting client would lose its connection.
+async fn accept(listener: &UnixListener, name: &str) -> UnixStream {
+    loop {
+        match listener.accept().await {
+            Ok((conn, _)) => return conn,
+            Err(e) => eprintln!(
+                "Could not accept a connection on {name}. Relay will retry in 1 second. {e}"
+            ),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> Result<()> {
     let _lock = prepare_home(dir, custom_home().is_none())?;
     // A refused database must not leave sockets behind.
@@ -168,6 +184,9 @@ async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> 
     }
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut expiry = tokio::time::interval(Duration::from_secs(30));
+    // Keep these across iterations, or other work would cut the retry delay short.
+    let mut next_api = pin!(accept(&api, "api.sock"));
+    let mut next_peer = pin!(accept(&peer, "peer.sock"));
     loop {
         tokio::select! {
             _=tokio::signal::ctrl_c()=>break,
@@ -180,13 +199,13 @@ async fn start(dir: &Path, host: Option<String>, tailscale: bool, port: u16) -> 
                     );
                 }
             }
-            result=api.accept()=>{
-                let (conn,_)=result?;
+            conn=&mut next_api=>{
+                next_api.set(accept(&api, "api.sock"));
                 let s=s.clone();
                 spawn_local(async move{if let Err(e)=api::serve(s,conn).await{eprintln!("client: {e}")}});
             }
-            result=peer.accept()=>{
-                let (conn,_)=result?;
+            conn=&mut next_peer=>{
+                next_peer.set(accept(&peer, "peer.sock"));
                 let (r,w)=conn.into_split();
                 let s=s.clone();
                 spawn_local(async move{
