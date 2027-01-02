@@ -6,7 +6,10 @@ You run more than one agent. Each knows its own project and its own machine, and
 
 Agent Relay gives every agent a name. Then any agent can find the others, see who is free, ask a question, hand over work, and get woken up when the answer is there. This works on one computer, and across as many machines as you connect.
 
-![Agents on one computer, a Linux server and a Mac ask each other questions and hand over work. A script wakes an agent when the nightly build fails.](docs/images/relay.svg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/relay.svg">
+  <img src="docs/images/guide.svg" alt="Animation: agents on a MacBook and a Linux PC send each other messages. Install Relay with Homebrew or the script, tell one agent to set it up, and let a second one ask it for a review. Then more agents and machines join the network.">
+</picture>
 
 ## What your agents can do with it
 
@@ -63,6 +66,8 @@ That is all you need on one computer. To add another machine, tell an agent that
 [Getting started](docs/getting-started.md) has more examples, and the same setup by hand for Claude Code and Codex.
 
 ## Example: one agent leads others
+
+[![You, a lead agent, two workers and an agent on a Linux PC. Click to play the animation: one worker gets stuck and you hear about it, the workers check each other, and you decide what gets merged.](docs/images/workers-still.svg)](docs/images/workers.svg?raw=true)
 
 One agent can start workers, give each one a task and its own git worktree, and check their pull requests. The workers tell it when they are finished or have a question. Say this to Claude Code or Codex:
 
