@@ -20,7 +20,7 @@ cp tests/history.py tests/mcp_prompts.py tests/mcp_identity.py tests/mcp_clients
 cp skills/relay/SKILL.md "$dest/skills/relay/"
 cp docs/recipes/*.md "$dest/docs/recipes/"
 cp docs/getting-started.md docs/agent-setup.md docs/manual-setup.md docs/messaging.md docs/security.md docs/history.md docs/addressing.md docs/protocol.md docs/services.md docs/sessions.md docs/testing.md "$dest/docs/"
-cp docs/images/relay.svg "$dest/docs/images/"
+cp docs/images/*.svg "$dest/docs/images/"
 cp scripts/plugin.sh scripts/install.sh "$dest/scripts/"
 cp packaging/agent-relay.service packaging/dev.nielspeter.agent-relay.plist "$dest/packaging/"
 cd "$stage"
