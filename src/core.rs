@@ -629,6 +629,9 @@ impl Core {
         );
         let source = self.resolve(&m.from)?;
         ensure!(source.session == m.src, "unknown sender");
+        if self.disk.verifying(&m.dst) {
+            return Ok(Status::Pending);
+        }
         let target = self.resolve(&m.to)?;
         ensure!(target.session == m.dst, "recipient replaced");
         let original_sessions = if let Some(rid) = &m.reply_to {

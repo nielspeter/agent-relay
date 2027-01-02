@@ -1032,6 +1032,54 @@ async fn the_receiving_host_settles_messages_after_their_sender_ends() {
         .await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn temporary_peer_failures_leave_the_message_pending_for_reconnect() {
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempdir().unwrap();
+            let a = node(tmp.path(), "a");
+            let b = node(tmp.path(), "b");
+            trust(&b, "a", invite(&a, "b").await).await;
+            let alice = live(&a, "alice", false);
+            live(&b, "bob", false);
+            connect(&a, &b);
+            wait_for(|| a.borrow().resolve("bob@b").is_ok()).await;
+            let sent = a
+                .borrow_mut()
+                .send(&alice, "bob@b", "work".into(), false, None)
+                .unwrap();
+            let pending = async || {
+                sleep(Duration::from_secs(1)).await;
+                assert_eq!(statuses(&a), [Status::Pending]);
+                assert!(a.borrow().links.is_empty());
+                assert!(mail(&b).is_empty());
+            };
+
+            // The sender still has the snapshot from before the failed check.
+            b.borrow_mut().disk.regs.get_mut("bob").unwrap().agent.state = "unavailable".into();
+            pending().await;
+            b.borrow_mut().disk.regs.get_mut("bob").unwrap().agent.state = "available".into();
+
+            let store = b.borrow().disk.mail.store.clone();
+            store
+                .run(
+                    "CREATE TRIGGER block_insert BEFORE INSERT ON messages
+                     BEGIN SELECT RAISE(ABORT, 'insert blocked'); END",
+                    &[],
+                )
+                .unwrap();
+            connect(&a, &b);
+            pending().await;
+            store.run("DROP TRIGGER block_insert", &[]).unwrap();
+
+            connect(&a, &b);
+            wait_for(|| statuses(&a) == [Status::Queued]).await;
+            assert_eq!(mail(&b).len(), 1);
+            assert_eq!(mail(&b)[0].message, sent);
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn an_unconfirmed_message_is_settled_on_reconnect() {
     LocalSet::new()

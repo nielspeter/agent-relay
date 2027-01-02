@@ -290,6 +290,9 @@ async fn receive<R: AsyncBufRead + Unpin>(
                 ensure!(link.ready, "no peer snapshot");
                 let id = message.id.clone();
                 let status = match c.receive(host, message) {
+                    // Closing without a receipt lets the peer offer it on reconnect.
+                    Ok(Status::Pending) => bail!("recipient temporarily unavailable"),
+                    Err(error) if error.is::<crate::store::SqliteError>() => return Err(error),
                     Ok(Status::Submitting) => Status::Queued,
                     Ok(st) => st,
                     Err(error) => {

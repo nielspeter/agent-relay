@@ -12,6 +12,17 @@ use std::{
 const SCHEMA: &str = include_str!("schema.sql");
 const VERSION: i64 = 2;
 
+#[derive(Debug)]
+pub struct SqliteError(String);
+
+impl std::fmt::Display for SqliteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SQLite: {}", self.0)
+    }
+}
+
+impl std::error::Error for SqliteError {}
+
 type Db = *mut c_void;
 type Stmt = *mut c_void;
 type Destructor = Option<unsafe extern "C" fn(*mut c_void)>;
@@ -114,7 +125,7 @@ impl Row<'_> {
         // statement. It is copied before that.
         let bytes = unsafe {
             let text = (self.api.column_text)(self.stmt, column);
-            ensure!(!text.is_null(), "SQLite: out of memory");
+            ensure!(!text.is_null(), SqliteError("out of memory".into()));
             let len = (self.api.column_bytes)(self.stmt, column);
             std::slice::from_raw_parts(text, usize::try_from(len)?)
         };
@@ -208,10 +219,11 @@ impl Store {
     }
 
     fn check(&self, ok: bool) -> Result<()> {
-        // SAFETY: SQLite returns a valid string for any open connection.
-        ensure!(ok, "SQLite: {}", unsafe {
-            CStr::from_ptr((self.api.error)(self.db)).to_string_lossy()
-        });
+        if !ok {
+            // SAFETY: SQLite returns a valid string for any open connection.
+            let message = unsafe { CStr::from_ptr((self.api.error)(self.db)) };
+            bail!(SqliteError(message.to_string_lossy().into_owned()));
+        }
         Ok(())
     }
 
