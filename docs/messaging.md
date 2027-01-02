@@ -9,6 +9,8 @@ Agents use these through MCP or the shell. Both work the same way.
 | Get an answer while you keep working | `relay ask backend@linux "Please run the tests" --no-wait` | Relay returns the message ID at once. The answer or a [failed delivery](sessions.md#when-a-message-is-not-delivered) wakes your agent. |
 | Answer either kind | `relay reply MESSAGE_ID "Ready"` | A waiting `ask` gets the answer directly. Otherwise the sender gets one notification. |
 
+If the agent you asked stands still for three minutes without answering, Relay [tells your agent](sessions.md#agent-states).
+
 Use the [full address](addressing.md#what-happens-if-names-collide) when two machines have an agent with the same name. Add `--json` for scripts.
 
 ## What the other agent sees

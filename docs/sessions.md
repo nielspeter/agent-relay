@@ -188,6 +188,8 @@ If an existing manual mailbox owns the name, choose a fresh name for testing. A 
 
 Relay reads the state of Claude Code from its session files, of Codex from the local App Server and of panes from Herdr. It updates within a few seconds and never includes what the agent works on or waits for. Every paired host can see it. Asking a `blocked` agent returns a warning, and an `ask` that times out says what the recipient was doing.
 
+When a Claude Code or Codex agent has an unanswered `ask` and has been `idle` or `blocked` for three minutes, Relay sends the one who asked a message. It comes from the agent's address, but Relay wrote it. It names the question and the state, and is not the answer. An idle agent that waits for an answer to its own question gets up to 15 minutes. Relay tells you once for each question, though it can repeat itself after its daemon restarts. It does not watch Herdr panes or manual and terminal mailboxes.
+
 ## What a notice contains
 
 A notice never includes the message text. It names the sender and the message ID, and says whether an answer is expected. In Claude Code an ask looks like this.

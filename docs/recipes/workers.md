@@ -32,14 +32,17 @@ You need a Relay address, so that workers can reach you. Check it with `relay_wh
 
 ```sh
 claude --bg --worktree NAME --name NAME --permission-mode auto \
-  -- 'Register with relay as NAME. Your lead is LEAD. TASK. Open a pull request when it is ready, but do not merge it. Before you stop, always tell your lead with relay: finished, waiting for something, or a question.'
+  -- 'Register with relay as NAME. Your lead is LEAD. It sends you your task over Relay. Before you stop, always tell your lead with relay: finished, waiting for something, or a question.'
 ```
 
-**Codex** needs a worktree first. It ends after each task, so run it as a background command, with the same prompt:
+When `relay_agents` shows the worker, send the task with `relay_ask` and `wait=false`: `TASK. Open a pull request when it is ready, but do not merge it. Answer this when you are done.` Because you asked, Relay tells you if the worker stands still for three minutes without answering, for example at an approval.
+
+**Codex** needs a worktree first. It ends after each task, so run it as a background command, with the task in the prompt:
 
 ```sh
 git worktree add ../NAME -b NAME origin/main
-codex exec -C ../NAME -s workspace-write 'PROMPT'
+codex exec -C ../NAME -s workspace-write \
+  'Register with relay as NAME. Your lead is LEAD. TASK. Open a pull request when it is ready, but do not merge it. Before you stop, always tell your lead with relay: finished, waiting for something, or a question.'
 ```
 
 - A new worktree has no installed dependencies. If the project needs them, make that the first step of the task.
@@ -56,7 +59,8 @@ codex exec -C ../NAME -s workspace-write 'PROMPT'
 
 - `relay_agents` shows who is `working`, `idle` or `blocked`. A `blocked` worker waits for your user.
 - Your user can open a Claude Code worker with `claude attach NAME`.
-- An `idle` worker can also be waiting, because it asked your user in plain text. If it has not reported, ask it.
+- An `idle` worker can also be waiting, because it asked your user in plain text. Relay tells you when a Claude Code worker that you asked has been `idle` or `blocked` for three minutes without answering. The message comes from the worker's address, but Relay wrote it. Then look, or tell your user.
+- A Codex worker that ended without reporting gets no such message. Ask it.
 - A crashed worker cannot tell you. If you hear nothing for longer than the task should take, look.
 
 ## Workers on another computer

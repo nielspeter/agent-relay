@@ -1,5 +1,5 @@
 //! Local standalone bindings. Only the public Agent crosses the peer link.
-use crate::{claude, codex, core::*, delivery};
+use crate::{claude, codex, core::*, delivery, watch};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -406,7 +406,9 @@ pub(crate) async fn refresh_codex(s: &Shared) -> Result<()> {
     set_states(s, states)
 }
 
-fn refresh_claude(s: &Shared, running: &[claude::Running]) -> Result<()> {
+// Also names the agents whose turn is over while a background command runs.
+fn refresh_claude(s: &Shared, running: &[claude::Running]) -> Result<Vec<String>> {
+    let mut shell = Vec::new();
     let states = s
         .borrow()
         .disk
@@ -420,10 +422,14 @@ fn refresh_claude(s: &Shared, running: &[claude::Running]) -> Result<()> {
             };
             let live = running.iter().find(|x| x.socket == path);
             let state = live.map_or("available", |x| x.state());
+            if live.is_some_and(|x| x.background()) {
+                shell.push(r.agent.name.clone());
+            }
             Some((r.agent.name.clone(), r.agent.session.clone(), state))
         })
         .collect();
-    set_states(s, states)
+    set_states(s, states)?;
+    Ok(shell)
 }
 
 // Runs in the delivery loop, so a registration never changes during a delivery.
@@ -451,6 +457,7 @@ fn set_states(s: &Shared, states: Vec<(String, String, &str)>) -> Result<()> {
 
 pub async fn run(s: Shared) {
     let mut next_check = tokio::time::Instant::now();
+    let mut watch = watch::Watch::default();
     loop {
         let running = claude::running();
         if let Err(e) = restore(&s, &running, None).await {
@@ -472,14 +479,18 @@ pub async fn run(s: Shared) {
                 eprintln!("standalone delivery: {e}")
             }
         }
-        if let Err(e) = refresh_claude(&s, &running) {
+        let shell = refresh_claude(&s, &running).unwrap_or_else(|e| {
             eprintln!("Claude state: {e}");
-        }
+            Vec::new()
+        });
         if tokio::time::Instant::now() >= next_check {
             if let Err(e) = refresh_codex(&s).await {
                 eprintln!("Codex availability: {e}");
             }
             next_check = tokio::time::Instant::now() + Duration::from_secs(5);
+        }
+        if let Err(e) = watch::check(&s, &mut watch, now(), &shell) {
+            eprintln!("standstill watch: {e}");
         }
         sleep(Duration::from_secs(2)).await
     }

@@ -564,6 +564,16 @@ impl Core {
         Ok(Some((q.src.clone(), q.dst.clone())))
     }
 
+    // A notice about an open question goes only where its answer could
+    // still go. Returns the asked agent, which the notice comes from.
+    pub fn may_notify(&self, question: &Mail) -> Result<Agent> {
+        let q = &question.message;
+        let name = q.to.split_once('@').context("missing host")?.0;
+        let agent = self.disk.available(name).context("agent unpublished")?;
+        self.reply_sessions(question, agent, &self.resolve(&q.from)?)?;
+        Ok(agent.clone())
+    }
+
     pub fn send(
         &mut self,
         src: &Agent,

@@ -42,11 +42,13 @@ herdr agent start NAME --kind claude --pane PANE -- --permission-mode auto
 herdr agent start NAME --kind codex --pane PANE
 ```
 
-Give it the task:
+Tell it who it is:
 
 ```sh
-herdr agent prompt NAME 'Register with relay as NAME. Your lead is LEAD. TASK. Open a pull request when it is ready, but do not merge it. Before you stop, always tell your lead with relay: finished, waiting for something, or a question.'
+herdr agent prompt NAME 'Register with relay as NAME. Your lead is LEAD. It sends you your task over Relay. Before you stop, always tell your lead with relay: finished, waiting for something, or a question.'
 ```
+
+When `relay_agents` shows the worker, send the task with `relay_ask` and `wait=false`: `TASK. Open a pull request when it is ready, but do not merge it. Answer this when you are done.` Because you asked, Relay tells you if the worker stands still for three minutes without answering, for example at an approval. This needs a worker that registered with the Relay tool `relay_register`, as this prompt makes it do. Relay does not watch a pane that was registered with `relay register` from its shell.
 
 - A new worktree has no installed dependencies. If the project needs them, make that the first step of the task.
 - A worker only knows the rules that its own tool reads, such as `AGENTS.md` for Codex and `CLAUDE.md` for Claude Code. Put other project rules in the task, for example how to write commits.
@@ -59,7 +61,7 @@ herdr agent prompt NAME 'Register with relay as NAME. Your lead is LEAD. TASK. O
 
 ## Look
 
-- `herdr agent list` shows who is working, idle or blocked. A blocked worker waits for your user. An idle one can also be waiting, because it asked in plain text. If it has not reported, ask it.
+- `herdr agent list` shows who is working, idle or blocked. A blocked worker waits for your user. An idle one can also be waiting, because it asked in plain text. Relay tells you when a worker that you asked has been idle or blocked for three minutes without answering. The message comes from the worker's address, but Relay wrote it. Then look, or tell your user.
 - `herdr agent read NAME --source recent-unwrapped --lines 40` shows its screen.
 - A crashed worker cannot tell you. If you hear nothing for longer than the task should take, look.
 
