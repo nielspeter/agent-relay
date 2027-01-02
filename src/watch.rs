@@ -30,20 +30,21 @@ pub fn check(s: &Shared, watch: &mut Watch, t: u64, shell: &[String]) -> Result<
     let d = &c.disk;
     let asks = d.mail.select(ASKS, &[t.saturating_sub(TTL).into()])?;
     // An answer can still fail and open its question again, so `told` stays.
-    let old = std::mem::take(&mut watch.0);
-    let mut open = Vec::new();
+    let (mut next, mut open) = (BTreeMap::new(), Vec::new());
     for q in &asks {
-        let (told, since) = (old.get(&q.message.id).is_some_and(|p| p.told), t);
+        let (told, since) = (watch.0.get(&q.message.id).is_some_and(|p| p.told), t);
         let seen = Seen {
             told,
             since,
             ..Seen::default()
         };
-        watch.0.insert(q.message.id.clone(), seen);
+        next.insert(q.message.id.clone(), seen);
         if d.answer(&q.message)?.is_none() {
             open.push(q);
         }
     }
+    // Only now, so that a failed read above forgets nothing.
+    let old = std::mem::replace(&mut watch.0, next);
     let mut notices = BTreeMap::<_, (Agent, Vec<_>)>::new();
     for a in d.regs.values().map(|r| &r.agent) {
         let state = a.state.as_str();
