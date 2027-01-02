@@ -90,6 +90,11 @@ impl Mail {
             }
     }
 
+    // An answer that an earlier session of its recipient never read.
+    pub fn unread_answer(&self, sent: bool) -> bool {
+        !sent && self.message.reply_to.is_some() && !self.fetched
+    }
+
     pub fn recoverable(&self) -> bool {
         self.message.reply_to.is_none()
             && self.status == Status::Submitted

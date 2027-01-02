@@ -685,7 +685,7 @@ async fn an_undelivered_reply_does_not_use_up_the_question() {
     };
     call(&s, &bob, reply("lost")).await.unwrap();
     end(&s, "alice").await;
-    assert_eq!(mail(&s)[1].status, Status::Rejected);
+    set(&s, 1, Status::Expired);
     live(&s, "alice", true);
     let fetched = |value| change(&s, 1, |m| m.fetched = value);
     // The sender read this reply before its session ended, so it counts.
@@ -698,6 +698,65 @@ async fn an_undelivered_reply_does_not_use_up_the_question() {
     assert_eq!(receipt(&s, 0), "answered");
     let err = call(&s, &bob, reply("third")).await.unwrap_err();
     assert!(err.to_string().contains("already answered"));
+}
+
+#[tokio::test]
+async fn an_answer_waits_for_its_asker_to_come_back() {
+    let dir = tempdir().unwrap();
+    let s = node(dir.path(), "home");
+    let bob = reg(&s, "bob").await;
+    let alice = live(&s, "alice", false);
+    let send = |from: &Agent, to: &str, asked| {
+        let mut c = s.borrow_mut();
+        c.send(from, to, "text".into(), asked, None).unwrap()
+    };
+    let question = send(&alice, "bob@home", true);
+    let reply = Action::Reply {
+        id: question.id.clone(),
+        body: "the answer".into(),
+    };
+    call(&s, &bob, reply).await.unwrap();
+    let sender = s.borrow().resolve("bob@home").unwrap();
+    send(&sender, "alice@home", false);
+    end(&s, "alice").await;
+    // Only the answer is kept.
+    assert_eq!(statuses(&s)[1..], [Status::Queued, Status::Rejected]);
+    assert!(answered(&s, &question));
+    let session = |agent: &Agent| Registration {
+        binding: agent.session.clone(),
+        agent: agent.clone(),
+    };
+    let readable = |agent: &Agent| s.borrow().disk.owns_endpoint(agent, &mail(&s)[1], false);
+    // A different agent that takes the name never gets it.
+    let stranger = live(&s, "alice", false);
+    assert!(next(&s, &session(&stranger)).is_none() && !readable(&stranger));
+    end(&s, "alice").await;
+    assert_eq!(statuses(&s)[1], Status::Queued);
+    // A restarted conversation gets its name back like this.
+    let identities = s.borrow().disk.list_identities().unwrap();
+    let key = identities.as_array().unwrap().iter().find_map(|row| {
+        let key = row["id"].as_str()?;
+        let c = s.borrow();
+        c.disk.identities.is(&alice.session, key).then_some(key)
+    });
+    let back = Agent {
+        session: core::id(),
+        ..alice.clone()
+    };
+    s.borrow_mut()
+        .edit(|d| {
+            d.identities.bind(&back, false, key)?;
+            d.regs.insert("alice".into(), session(&back));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(next(&s, &session(&back)).unwrap().body, "the answer");
+    assert!(readable(&back));
+    // An answer that nobody fetches still expires.
+    change(&s, 1, |m| m.message.created -= core::TTL);
+    s.borrow_mut().edit(|_| Ok(())).unwrap();
+    assert_eq!(statuses(&s)[1], Status::Expired);
+    assert!(next(&s, &session(&back)).is_none());
 }
 
 #[tokio::test]
@@ -1360,7 +1419,7 @@ async fn failed_messages_notify_their_sender_once() {
     let second = send(&alice, "bob@home", "private two", false);
     send(&alice, "bob@home", "read", false);
     change(&s, 2, |m| m.fetched = true);
-    // A failed reply leaves its question open, so it needs no notice.
+    // A reply waits for its asker to come back, and never needs a notice.
     send(&bob, "alice@home", "question", true);
     let question = mail(&s)[3].clone();
     s.borrow_mut()
@@ -1370,7 +1429,7 @@ async fn failed_messages_notify_their_sender_once() {
     use Status::*;
     assert_eq!(
         statuses(&s),
-        [Rejected, Rejected, Rejected, Submitted, Rejected]
+        [Rejected, Rejected, Rejected, Submitted, Queued]
     );
     assert_eq!(alerts(&s), [true, true, true, false, false]);
     let reg = s.borrow().disk.regs["alice"].clone();
