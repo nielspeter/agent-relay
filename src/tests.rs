@@ -108,7 +108,7 @@ async fn wait_for(mut f: impl FnMut() -> bool) {
 fn live(s: &Shared, name: &str, resume: bool) -> Agent {
     let agent = Agent {
         name: name.into(),
-        session: core::id(),
+        session: core::id().unwrap(),
         provider: "claude".into(),
         adapter: "claude".into(),
         state: "available".into(),
@@ -456,7 +456,7 @@ async fn adapter_holds_replaced_target() {
                 Registration {
                     agent: Agent {
                         name: "receiver".into(),
-                        session: core::id(),
+                        session: core::id()?,
                         adapter: "herdr".into(),
                         provider: "claude".into(),
                         state: "blocked".into(),
@@ -779,7 +779,7 @@ async fn recovered_replies_require_both_hosts_and_the_original_peer() {
             let mut answer = mail(&a)[0].message.clone();
             let mut c = a.borrow_mut();
             answer.reply_to = Some(answer.id.clone());
-            answer.id = core::id();
+            answer.id = core::id().unwrap();
             std::mem::swap(&mut answer.from, &mut answer.to);
             answer.dst = answer.src;
             answer.src = session;
@@ -827,11 +827,11 @@ async fn duplicate_and_forged_messages() {
             assert_eq!(c.receive("a", copy.clone()).unwrap(), Status::Submitted);
             copy.body = "different".into();
             assert!(c.receive("a", copy.clone()).is_err());
-            copy.id = core::id();
-            copy.reply_to = Some(core::id());
+            copy.id = core::id().unwrap();
+            copy.reply_to = Some(core::id().unwrap());
             assert!(c.receive("a", copy.clone()).is_err());
             copy.reply_to = None;
-            copy.src = core::id();
+            copy.src = core::id().unwrap();
             assert!(c.receive("a", copy).is_err());
             drop(c);
             assert_eq!(mail(&b).len(), 1);
@@ -1485,7 +1485,7 @@ async fn a_full_history_drops_the_oldest_delivered_message() {
     s.borrow_mut()
         .edit(|d| {
             for _ in 1..core::CAP {
-                row.message.id = core::id();
+                row.message.id = core::id()?;
                 d.mail.insert(&row)?;
             }
             Ok(())
@@ -1527,14 +1527,14 @@ async fn local_history_checks_sides_and_historical_addresses_even_when_offline()
     s.borrow_mut()
         .edit(|d| {
             let mut row = d.mail.select("true", &[])?.remove(0);
-            row.message.id = core::id();
+            row.message.id = core::id()?;
             row.message.to = "other@away".into();
-            row.message.dst = core::id();
+            row.message.dst = core::id()?;
             row.message.created -= 3600;
             row.message.body = "offline".into();
             d.mail.insert(&row)?;
             // A remote source chooses its own session ID, even one equal to Alice's.
-            row.message.id = core::id();
+            row.message.id = core::id()?;
             row.message.from = "other@away".into();
             row.message.to = "other@home".into();
             row.message.dst = d.regs["other"].agent.session.clone();
@@ -1665,6 +1665,18 @@ async fn daemon_survives_running_out_of_open_files() -> Result<()> {
                 break;
             }
         }
+        // The first connection was accepted before the daemon hit its limit.
+        let register = Action::Register {
+            name: Some("alice".into()),
+            manual: true,
+            pane: None,
+            resume: false,
+            resume_id: None,
+        };
+        let err = api::exchange(clients.remove(0), Caller::default(), register)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Too many open files"), "{err}");
         drop(clients);
         // macOS closes a connection that could not be accepted, so try again
         // until the daemon has closed the old clients.

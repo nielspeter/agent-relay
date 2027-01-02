@@ -208,7 +208,7 @@ impl Session {
         Ok(Registration {
             agent: Agent {
                 name,
-                session: id(),
+                session: id()?,
                 adapter: adapter.into(),
                 provider: adapter.into(),
                 state: self.state().into(),

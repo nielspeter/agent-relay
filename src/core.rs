@@ -23,15 +23,15 @@ pub const RECEIPT_GRACE: u64 = 300;
 pub const CAP: usize = 1024;
 const MAX_PENDING: usize = 64;
 
-pub fn random() -> String {
+pub fn random() -> Result<String> {
     let mut bytes = [0; 32];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
-        .expect("OS randomness");
-    hex::encode(bytes)
+        .context("cannot read OS randomness")?;
+    Ok(hex::encode(bytes))
 }
-pub fn id() -> String {
-    random()[..32].to_owned()
+pub fn id() -> Result<String> {
+    Ok(random()?[..32].to_owned())
 }
 pub fn now() -> u64 {
     SystemTime::now()
@@ -588,7 +588,7 @@ impl Core {
             None
         };
         let m = Message {
-            id: id(),
+            id: id()?,
             from: format!("{}@{}", src.name, self.disk.host),
             to: address.into(),
             src: src.session.clone(),

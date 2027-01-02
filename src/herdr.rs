@@ -111,7 +111,7 @@ pub async fn register(pane: &str, name: Option<String>) -> Result<Registration> 
         binding: format!("{pane}|{witness}"),
         agent: Agent {
             name,
-            session: id(),
+            session: id()?,
             provider,
             adapter: "herdr".into(),
             state,

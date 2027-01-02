@@ -331,7 +331,7 @@ async fn dispatch(
             )
         }
         Invite { host, node } => {
-            let key = random();
+            let key = random()?;
             pair(s, host, node, key.clone())?;
             Ok(json!(key))
         }
@@ -402,12 +402,12 @@ async fn dispatch(
                 Registration {
                     agent: Agent {
                         name: name.context("manual mailbox needs a name")?,
-                        session: id(),
+                        session: id()?,
                         adapter: "manual".into(),
                         provider: "manual".into(),
                         state: "idle".into(),
                     },
-                    binding: random(),
+                    binding: random()?,
                 }
             } else if let Some(pane) = pane.as_deref().or(who.pane.as_deref()) {
                 herdr::register(pane, name).await?

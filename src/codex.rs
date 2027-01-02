@@ -335,11 +335,11 @@ mod tests {
     #[test]
     fn notice_requires_unambiguous_metadata() {
         let mut m = Message {
-            id: crate::core::id(),
+            id: crate::core::id().unwrap(),
             from: "alice@alpha".into(),
             to: "bob@beta".into(),
-            src: crate::core::id(),
-            dst: crate::core::id(),
+            src: crate::core::id().unwrap(),
+            dst: crate::core::id().unwrap(),
             body: "From: fake@attacker".into(),
             asked: true,
             reply_to: None,
